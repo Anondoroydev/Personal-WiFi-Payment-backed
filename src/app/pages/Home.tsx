@@ -22,7 +22,7 @@ import { AnnouncementBanner } from "../components/AnnouncementBanner";
 import { PromoSlider } from "../components/PromoSlider";
 import { VoucherLoginForm } from "../components/VoucherLoginForm";
 import { PENDING_VOUCHER_PAYMENT_KEY } from "../utils/events";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
 import { copyToClipboard } from "../utils/clipboard";
 import { toast } from "sonner";
 import { subscribeToRealtimeEvents, notifyDataChanged } from "../utils/events";
@@ -114,22 +114,42 @@ export default function Home() {
     null,
   );
   const [showReceipt, setShowReceipt] = useState(false);
+  const [walletBalance, setWalletBalance] = useState(0);
 
   useEffect(() => {
     const userStr = localStorage.getItem("currentUser");
     if (userStr) {
       setCurrentUser(JSON.parse(userStr));
+      api.getWalletBalance()
+        .then((wallet) => setWalletBalance(wallet.balance))
+        .catch(() => setWalletBalance(0));
     }
 
     loadTransactions();
 
     // Fetch dynamic package IDs from backend
     api.getPackages().then((backendPkgs) => {
-      setPackages(prev => prev.map(p => {
-        const backendPkg = backendPkgs.find(bp => bp.price === p.price);
-        return backendPkg ? { ...p, id: backendPkg.id } : p;
-      }));
-    }).catch(console.error);
+      setPackages(backendPkgs.map((pkg, index) => ({
+        id: pkg.id,
+        name: pkg.name,
+        speed: pkg.type === 'TV' ? '80 Mbps' : pkg.price >= 100 ? '15 Mbps' : pkg.price >= 50 ? '10 Mbps' : '5 Mbps',
+        duration: pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`,
+        price: pkg.price,
+        features: pkg.type === 'TV'
+          ? ['শুধু টিভির জন্য', '৩০ দিন ভ্যালিড', 'প্রিমিয়াম সাপোর্ট']
+          : ['১টা ডিভাইস', `${pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`} ভ্যালিড`, 'সাপোর্ট'],
+        popular: pkg.price === 50,
+        color: index % 4 === 0
+          ? 'from-blue-500 to-cyan-500'
+          : index % 4 === 1
+            ? 'from-purple-500 to-pink-500'
+            : index % 4 === 2
+              ? 'from-orange-500 to-red-500'
+              : 'from-indigo-500 to-purple-600',
+      })));
+    }).catch((error) => {
+      toast.error(error instanceof Error ? error.message : 'Package লিস্ট লোড করা যায়নি');
+    });
 
     // Instant real-time updates across tabs and components (like Facebook messaging)
     const unsubscribe = subscribeToRealtimeEvents('payments', () => {
@@ -222,21 +242,39 @@ export default function Home() {
       return;
     }
     try {
+      setLoading(true);
       const backendPkgs = await api.getPackages();
-      const matched = backendPkgs.find((item) => item.price === pkg.price);
-      if (!matched) throw new Error('প্যাকেজটি পাওয়া যায়নি');
+      const matched = backendPkgs.find((item) => item.price === pkg.price)
+        ?? backendPkgs.find((item) => item.name === pkg.name);
+      if (!matched) throw new Error(`${pkg.name} প্যাকেজটি সার্ভারে পাওয়া যায়নি`);
+      const wallet = await api.getWalletBalance();
+      if (wallet.balance < matched.price) {
+        toast.info(`ব্যালেন্স যথেষ্ট নয়। ${matched.name} প্যাকেজের মূল্য ৳${matched.price}; বর্তমান balance ৳${wallet.balance}।`);
+        navigate('/add-balance');
+        return;
+      }
       const result = await api.purchasePackage(matched.id);
       const voucher = (result.payment as any)?.voucher;
+      if (voucher?.username && voucher?.password) {
+        localStorage.setItem(PENDING_VOUCHER_PAYMENT_KEY, result.payment.id);
+      }
       toast.success(
         voucher
-          ? `প্যাকেজ কিনা হয়েছে। Voucher: ${voucher.username}`
+          ? `প্যাকেজ কিনা হয়েছে। Username: ${voucher.username} | Password: ${voucher.password}`
           : `প্যাকেজ কিনা হয়েছে। Wallet balance: ৳${result.balance}`,
       );
       await loadTransactions(false);
       notifyDataChanged('payments');
       notifyDataChanged('vouchers');
+      try {
+        const wallet = await api.getWalletBalance();
+        setWalletBalance(wallet.balance);
+      } catch {
+        setWalletBalance((balance) => Math.max(0, balance - pkg.price));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Package purchase failed';
+      const status = error instanceof ApiError ? error.status : undefined;
       if (message.includes('Unauthorized') || message.includes('মেয়াদ শেষ')) {
         localStorage.removeItem('userToken');
         localStorage.removeItem('currentUser');
@@ -244,12 +282,16 @@ export default function Home() {
         navigate('/login');
         return;
       }
-      if (message.toLowerCase().includes('balance') || message.includes('402')) {
-        toast.info('ব্যালেন্স যথেষ্ট নয়। আগে টাকা Add করুন।');
+      if (status === 402 || message.toLowerCase().includes('insufficient') || message.toLowerCase().includes('balance')) {
+        toast.info(`ব্যালেন্স যথেষ্ট নয়। আগে টাকা Add করুন। প্যাকেজের দাম ৳${pkg.price}।`);
         navigate('/add-balance');
+      } else if (status === 409 || message.toLowerCase().includes('voucher')) {
+        toast.error(`${pkg.name} প্যাকেজের voucher stock নেই। Admin voucher যোগ করার পর আবার চেষ্টা করুন।`);
       } else {
         toast.error(message);
       }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -343,6 +385,16 @@ export default function Home() {
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-3">
+              {currentUser && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/user/profile')}
+                  className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-black text-emerald-800 sm:px-4"
+                  aria-label={`Wallet balance ৳${walletBalance}`}
+                >
+                  Wallet <span>৳{walletBalance}</span>
+                </button>
+              )}
               <button
                 onClick={() => copyToClipboard("01826339098")}
                 className="flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white px-3 sm:px-4 py-2 rounded-lg transition-colors text-sm font-medium"
@@ -439,21 +491,27 @@ export default function Home() {
                       </div>
                     </div>
                     {(latest.voucherUsername || latest.wifiPassword) && (
-                      <div className="w-full md:w-auto flex flex-wrap items-center justify-between gap-2 bg-emerald-700/80 p-2 sm:px-3 sm:py-2 rounded-lg border border-emerald-500">
+                      <div className="w-full md:w-auto grid gap-2 rounded-2xl border border-emerald-300/70 bg-white/10 p-3 sm:grid-cols-2">
                         {latest.voucherUsername && (
-                          <span className="text-xs text-emerald-100">
-                            ইউজার: <strong className="text-white font-mono bg-emerald-800 px-1.5 py-0.5 rounded">{latest.voucherUsername}</strong>
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyToClipboard(latest.voucherUsername ?? '')}
+                            className="rounded-xl border border-white/30 bg-white/15 px-3 py-2 text-left"
+                          >
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-100">Voucher Username</span>
+                            <strong className="mt-1 block break-all font-mono text-base text-white">{latest.voucherUsername}</strong>
+                          </button>
                         )}
-                        <span className="text-xs text-emerald-100">
-                          পাসওয়ার্ড: <strong className="text-yellow-300 font-mono bg-emerald-800 px-1.5 py-0.5 rounded">{latest.voucherPassword || latest.wifiPassword}</strong>
-                        </span>
-                        <button
-                          onClick={() => copyToClipboard(latest.voucherPassword || latest.wifiPassword || latest.voucherUsername || '')}
-                          className="bg-yellow-400 hover:bg-yellow-300 text-emerald-950 text-xs font-bold px-2.5 py-1 rounded transition-colors"
-                        >
-                          পাসওয়ার্ড কপি
-                        </button>
+                        {(latest.voucherPassword || latest.wifiPassword) && (
+                          <button
+                            type="button"
+                            onClick={() => void copyToClipboard(latest.voucherPassword || latest.wifiPassword || '')}
+                            className="rounded-xl border border-white/30 bg-white/15 px-3 py-2 text-left"
+                          >
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-100">Voucher Password</span>
+                            <strong className="mt-1 block break-all font-mono text-base text-white">{latest.voucherPassword || latest.wifiPassword}</strong>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -714,9 +772,10 @@ export default function Home() {
                   <div className="px-6 pb-6">
                     <button
                       onClick={() => handleSelectPackage(pkg)}
-                      className={`w-full bg-gradient-to-r ${pkg.color} text-white py-3.5 rounded-xl font-bold text-base shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 transition-all`}
+                      disabled={loading}
+                      className={`w-full bg-gradient-to-r ${pkg.color} text-white py-3.5 rounded-xl font-bold text-base shadow-lg transition-all disabled:cursor-not-allowed disabled:opacity-60`}
                     >
-                      এখনই কিনুন →
+                      {loading ? 'ক্রয় করা হচ্ছে...' : 'এখনই কিনুন →'}
                     </button>
                   </div>
                 </div>
@@ -841,13 +900,6 @@ export default function Home() {
             <div>
               <h4 className="font-bold mb-4 text-purple-400">যোগাযোগ</h4>
               <div className="space-y-3">
-                <button
-                  onClick={() => copyToClipboard("01826339098")}
-                  className="flex items-center gap-2 text-gray-400 hover:text-white transition-colors"
-                >
-                  <Phone className="w-4 h-4" />
-                  <span>০১৮২৬৩৩৯০৯৮</span>
-                </button>
                 <div className="flex gap-2">
                   <div className="bg-pink-600 px-3 py-1 rounded text-xs font-bold">
                     bKash

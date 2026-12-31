@@ -167,25 +167,11 @@ export function TransactionHistory({ transactions }: TransactionHistoryProps) {
                           <div className="flex items-center gap-3 bg-white p-3 rounded-lg border border-green-100">
                             <span className="text-sm font-bold text-gray-600 w-16">User:</span>
                             <code className="text-sm font-mono font-bold text-gray-900 flex-1">{transaction.voucherUsername}</code>
-                            <button
-                              onClick={() => handleCopyPassword(transaction.voucherUsername!)}
-                              className="p-2 hover:bg-gray-100 rounded-md transition-colors"
-                              title="ইউজারনেম কপি করুন"
-                            >
-                              <Copy className="w-4 h-4 text-gray-500" />
-                            </button>
                           </div>
                         )}
                         <div className="flex items-center gap-3 bg-white p-3 rounded-lg border border-green-100">
                           <span className="text-sm font-bold text-gray-600 w-16">Pass:</span>
                           <code className="text-sm font-mono font-bold text-green-700 flex-1">••••••••</code>
-                          <button
-                            onClick={() => handleCopyPassword(transaction.voucherPassword ?? transaction.wifiPassword!)}
-                            className="p-2 hover:bg-gray-100 rounded-md transition-colors"
-                            title="পাসওয়ার্ড কপি করুন"
-                          >
-                            <Copy className="w-4 h-4 text-gray-500" />
-                          </button>
                         </div>
                       </div>
                     ) : (

@@ -367,12 +367,6 @@ export default function UserProfile() {
                       <div className="flex-1 rounded-md bg-white border border-emerald-200 px-3 py-2 text-sm font-mono text-slate-900">
                         ••••••••
                       </div>
-                      <button
-                        onClick={() => handleCopy(voucher.password, voucher.id, 'pass')}
-                        className="inline-flex items-center justify-center rounded-md border border-emerald-300 bg-white px-3 py-2 text-emerald-800 hover:bg-emerald-50"
-                      >
-                        {copiedField?.id === voucher.id && copiedField?.type === 'pass' ? 'Copied' : 'Copy'}
-                      </button>
                     </div>
                     <div className={`mt-3 rounded-lg px-3 py-2 text-sm ${validity.expired ? 'bg-red-100 text-red-700' : validity.warning ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                       <div className="font-bold">{validity.expired ? 'Expired' : validity.label}</div>

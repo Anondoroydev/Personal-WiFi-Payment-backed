@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Wifi, Key, User, ArrowRight, ShieldCheck, Info, Zap, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../services/api';
@@ -72,6 +73,7 @@ function getLatestApprovedVoucher(payments: ApprovedVoucherPayment[] | undefined
 }
 
 export function VoucherLoginForm() {
+  const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [privateMacWarning, setPrivateMacWarning] = useState(false);
@@ -215,11 +217,14 @@ export function VoucherLoginForm() {
               'আপনার পেমেন্ট অনুমোদিত হয়েছে! এই একই ডিভাইস ও WiFi সংযোগের MAC ঠিক রেখেই ভাউচার দিয়ে স্বয়ংক্রিয়ভাবে কানেক্ট করা হচ্ছে।',
             );
             if (!approved.voucherId) throw new Error('Voucher activation information is missing. Refresh and try again.');
-            await api.activateVoucher(approved.voucherId);
+            const activation = await api.activateVoucher(approved.voucherId);
             rememberActiveDeviceMac();
-            setAccountSessionValid(false);
+            setLatestVoucher((current) => current
+              ? { ...current, usedAt: activation.usedAt }
+              : current);
+            setAccountSessionValid(true);
             localStorage.removeItem(PENDING_VOUCHER_PAYMENT_KEY);
-            submitRouterLogin(voucherUsername, voucherPassword, '_self');
+            submitRouterLogin(voucherUsername, voucherPassword, '_blank');
           } else if (pendingPaymentId && pendingPaymentId === approved.id && privateMacWarning) {
             setConnectionMessage('Private/Random MAC পাওয়া গেছে। Device MAC নির্বাচন করে “আবার পরীক্ষা করুন” চাপুন।');
           } else if (!credentialsEdited.current) {
@@ -261,12 +266,19 @@ export function VoucherLoginForm() {
       if (event.newValue) void checkApprovedVoucher();
       else clearSessionState();
     };
+    const handlePurchaseUpdate = () => {
+      void checkApprovedVoucher();
+    };
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('payments_updated', handlePurchaseUpdate);
+    window.addEventListener('vouchers_updated', handlePurchaseUpdate);
 
     return () => {
       active = false;
       window.clearInterval(interval);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('payments_updated', handlePurchaseUpdate);
+      window.removeEventListener('vouchers_updated', handlePurchaseUpdate);
     };
   }, [macCheckComplete, privateMacWarning]);
 
@@ -385,7 +397,7 @@ export function VoucherLoginForm() {
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!latestVoucher) {
-      toast.info(hasWalletBalance ? 'Balance দিয়ে package কিনে voucher নিন।' : 'আগে টাকা Add করে voucher কিনুন।');
+      toast.info(hasWalletBalance ? 'Package page থেকে voucher কিনুন।' : 'টাকা Add করে বা package page থেকে voucher কিনুন।');
       return;
     }
     if (getValidityInfo(latestVoucher.usedAt, latestVoucher.packageName, latestVoucher.packageDuration).expired) {
@@ -464,17 +476,10 @@ export function VoucherLoginForm() {
                   <li className="flex items-center gap-3"><span className="inline-flex items-center justify-center w-7 h-7 rounded bg-white/10"> <Info className="w-4 h-4 text-white" /> </span> প্যাকেজ ভিত্তিক ভাউচার</li>
                 </ul>
 
-                {!showActiveCountdown && (
-                  <div className="mt-6 flex gap-3">
-                    <button onClick={handleAutoFill} type="button" className="inline-flex items-center gap-2 bg-white text-indigo-700 px-3 py-2 rounded-lg text-sm font-semibold">
-                      Auto Fill
-                    </button>
-                  </div>
-                )}
 
                 <div className="mt-6 flex items-center gap-3 text-sm text-white/80">
                   {SITE_LOGO ? <img src={SITE_LOGO} alt={SITE_NAME ?? 'Logo'} className="w-8 h-8 object-contain rounded" /> : <div className="px-2 py-1 bg-white/10 rounded">{SITE_NAME ?? document.title ?? 'WiFi Provider'}</div>}
-                  <span className="font-medium">{SITE_NAME ?? 'Personal WiFi Payment'}</span>
+                  <span className="font-medium">{SITE_NAME ?? 'WiFi রিচার্জ'}</span>
                 </div>
               </div>
             </div>
@@ -513,9 +518,19 @@ export function VoucherLoginForm() {
                 <p className="mt-6 text-sm text-slate-500">
                   মেয়াদ শেষ: {voucherValidity?.exactLabel}
                 </p>
-                <p className="mt-1 text-sm font-semibold text-slate-700">
-                  {latestVoucher?.packageName} · {latestVoucher?.username}
-                </p>
+                <div className="mt-5 w-full max-w-md rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{latestVoucher?.packageName}</p>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                      <p className="text-[10px] font-bold text-slate-500">Voucher Username</p>
+                      <p className="mt-1 break-all font-mono text-sm font-black text-slate-900">{latestVoucher?.username}</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                      <p className="text-[10px] font-bold text-slate-500">Voucher Password</p>
+                      <p className="mt-1 break-all font-mono text-sm font-black text-slate-900">{latestVoucher?.password}</p>
+                    </div>
+                  </div>
+                </div>
               </div>
             ) : (
               <>
@@ -540,12 +555,25 @@ export function VoucherLoginForm() {
 
             <form onSubmit={handleConnect} className="space-y-4">
               {!hasActiveVoucher && (
-                <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-                  {voucherValidity?.expired
-                    ? 'ভাউচারের মেয়াদ শেষ। নতুন voucher কিনুন।'
-                    : hasWalletBalance
-                      ? 'Balance দিয়ে package কিনে voucher নিন, তারপর connect করুন।'
-                      : 'আগে টাকা Add করে voucher কিনুন। Voucher পাওয়ার পর Connect form enable হবে।'}
+                <div role="group" aria-label="Balance এবং voucher options" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/add-balance')}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-left transition hover:border-emerald-300 hover:bg-emerald-100"
+                  >
+                    <span className="block text-sm font-bold text-emerald-900">টাকা Add করুন</span>
+                    <span className="mt-1 block text-xs text-emerald-700">Wallet balance recharge</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/')}
+                    className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-left transition hover:border-indigo-300 hover:bg-indigo-100"
+                  >
+                    <span className="block text-sm font-bold text-indigo-900">Voucher কিনুন</span>
+                    <span className="mt-1 block text-xs text-indigo-700">
+                      {hasWalletBalance ? 'Available balance দিয়ে package নির্বাচন' : 'Package page খুলুন'}
+                    </span>
+                  </button>
                 </div>
               )}
               {privateMacWarning && (
@@ -600,7 +628,7 @@ export function VoucherLoginForm() {
                 <div className="sm:col-span-12">
                   <label htmlFor="voucher-username" className="block text-xs font-medium text-slate-600 mb-2">ইউজারনেম</label>
                   <div className="relative">
-                    <input id="voucher-username" disabled={connectFormDisabled} value={username} onChange={(e) => { credentialsEdited.current = true; setUsername(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="আগে টাকা Add করে voucher কিনুন" />
+                    <input id="voucher-username" disabled={connectFormDisabled} value={username} onChange={(e) => { credentialsEdited.current = true; setUsername(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="Voucher Username" />
                     <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"><User className="w-4 h-4" /></div>
                   </div>
                 </div>
@@ -608,7 +636,7 @@ export function VoucherLoginForm() {
                 <div className="sm:col-span-12">
                   <label htmlFor="voucher-password" className="block text-xs font-medium text-slate-600 mb-2">পাসওয়ার্ড</label>
                   <div className="relative">
-                    <input id="voucher-password" disabled={connectFormDisabled} type="password" value={password} onChange={(e) => { credentialsEdited.current = true; setPassword(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="আগে টাকা Add করে voucher কিনুন" />
+                    <input id="voucher-password" disabled={connectFormDisabled} type="password" value={password} onChange={(e) => { credentialsEdited.current = true; setPassword(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="Voucher Password" />
                     <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"><Key className="w-4 h-4" /></div>
                   </div>
                 </div>

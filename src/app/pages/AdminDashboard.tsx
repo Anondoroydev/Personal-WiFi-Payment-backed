@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Shield, LogOut, CheckCircle, XCircle, Clock, Phone, Hash, Calendar, RefreshCw, User, Wifi, Users, Trash2, Key, X } from 'lucide-react';
+import { Shield, LogOut, CheckCircle, XCircle, Clock, Phone, Hash, Calendar, RefreshCw, User, Wifi, Users, Trash2, Key, X, Copy } from 'lucide-react';
 import { api } from '../services/api';
 import type { AdminUser } from '../services/api';
 import { VoucherManagement } from '../components/VoucherManagement';
@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { subscribeToRealtimeEvents, notifyDataChanged } from '../utils/events';
 import { formatBanglaDateTime } from '../utils/date';
 import { getValidityInfo } from '../utils/validity';
+import { copyToClipboard } from '../utils/clipboard';
 import { getUsageEstimate } from '../utils/usage';
 
 interface Transaction {
@@ -635,11 +636,17 @@ export default function AdminDashboard() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div className="bg-white rounded-lg px-3 py-2 border border-green-100">
                           <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Username</p>
-                          <p className="text-sm font-mono font-bold text-gray-900">{transaction.voucherUsername}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="flex-1 text-sm font-mono font-bold text-gray-900">{transaction.voucherUsername}</p>
+                            <button type="button" onClick={() => void copyToClipboard(transaction.voucherUsername ?? '')} className="rounded p-1 text-gray-500" title="Username কপি করুন" aria-label="Username কপি করুন"><Copy className="h-4 w-4" /></button>
+                          </div>
                         </div>
                         <div className="bg-white rounded-lg px-3 py-2 border border-green-100">
                           <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Password</p>
-                          <p className="text-sm font-mono font-bold text-gray-900">••••••••</p>
+                          <div className="flex items-center gap-2">
+                            <p className="flex-1 text-sm font-mono font-bold text-gray-900">{transaction.voucherPassword ?? transaction.wifiPassword ?? ''}</p>
+                            <button type="button" onClick={() => void copyToClipboard(transaction.voucherPassword ?? transaction.wifiPassword ?? '')} className="rounded p-1 text-gray-500" title="Password কপি করুন" aria-label="Password কপি করুন"><Copy className="h-4 w-4" /></button>
+                          </div>
                         </div>
                       </div>
                       {transaction.approvedAt && (

@@ -13,11 +13,13 @@ import {
   RefreshCw,
   Clock,
   Search,
+  Copy,
 } from "lucide-react";
 import { api, Package as ApiPackage, Voucher } from "../services/api";
 import { toast } from "sonner";
 import { formatBanglaDateTime } from "../utils/date";
 import { subscribeToRealtimeEvents, notifyDataChanged } from "../utils/events";
+import { copyToClipboard } from "../utils/clipboard";
 
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -486,8 +488,30 @@ export function VoucherManagement() {
           <article key={v.id} className="min-w-0 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
             <div className="flex min-w-0 items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="break-all font-mono font-bold text-gray-900">{v.username}</p>
-                <p className="mt-1 break-all font-mono text-sm text-gray-700">••••••••</p>
+                <div className="flex items-center gap-2">
+                  <p className="break-all font-mono font-bold text-gray-900">{v.username}</p>
+                  <button
+                    type="button"
+                    onClick={() => void copyToClipboard(v.username)}
+                    className="shrink-0 rounded p-1.5 text-gray-500"
+                    title="Username কপি করুন"
+                    aria-label={`Username কপি করুন ${v.username}`}
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-1 flex items-center gap-2">
+                  <p className="break-all font-mono text-sm text-gray-700">{v.password}</p>
+                  <button
+                    type="button"
+                    onClick={() => void copyToClipboard(v.password)}
+                    className="shrink-0 rounded p-1.5 text-gray-500"
+                    title="Password কপি করুন"
+                    aria-label={`Password কপি করুন ${v.username}`}
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
               <button
                 type="button"
@@ -543,9 +567,27 @@ export function VoucherManagement() {
             {currentItems.map((v) => (
               <tr key={v.id} className="hover:bg-purple-50/40 transition-colors text-gray-800">
                 <td className="py-3 px-3">
-                  <span className="font-mono font-bold text-gray-900">{v.username}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-gray-900">{v.username}</span>
+                    <button type="button" onClick={() => void copyToClipboard(v.username)} className="rounded p-1.5 text-gray-500" title="Username কপি করুন" aria-label={`Username কপি করুন ${v.username}`}>
+                      <Copy className="h-4 w-4" />
+                    </button>
+                  </div>
                 </td>
-                <td className="py-3 px-3 font-mono font-bold text-gray-700">••••••••</td>
+                <td className="py-3 px-3">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-gray-700">{v.password}</span>
+                    <button
+                      type="button"
+                      onClick={() => void copyToClipboard(v.password)}
+                      className="rounded p-1.5 text-gray-500"
+                      title="Password কপি করুন"
+                      aria-label={`Password কপি করুন ${v.username}`}
+                    >
+                      <Copy className="h-4 w-4" />
+                    </button>
+                  </div>
+                </td>
                 <td className="py-3 px-3">
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold bg-purple-100 text-purple-900 border border-purple-200 shadow-sm">
                     📦 {v.package?.name || "Unknown"}
