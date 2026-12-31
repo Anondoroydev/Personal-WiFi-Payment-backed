@@ -1,5 +1,11 @@
 // Real-time Event System for Instant Cross-Tab & Cross-Component Communication
-export type EventType = 'payments' | 'vouchers' | 'announcements';
+export type EventType =
+  | 'payments'
+  | 'vouchers'
+  | 'announcements'
+  | 'wallet'
+  | 'users'
+  | 'packages';
 export const PENDING_VOUCHER_PAYMENT_KEY = 'pendingVoucherPaymentId';
 
 export const notifyDataChanged = (type: EventType) => {
@@ -26,6 +32,8 @@ export const subscribeToRealtimeEvents = (
   const handleLocalEvent = () => callback();
   window.addEventListener(`${type}_updated`, handleLocalEvent);
   window.addEventListener('storage', handleLocalEvent);
+  window.addEventListener('realtime_poll', handleLocalEvent);
+  window.addEventListener('focus', handleLocalEvent);
 
   // BroadcastChannel cross-tab listener
   let channel: BroadcastChannel | null = null;
@@ -46,6 +54,8 @@ export const subscribeToRealtimeEvents = (
   return () => {
     window.removeEventListener(`${type}_updated`, handleLocalEvent);
     window.removeEventListener('storage', handleLocalEvent);
+    window.removeEventListener('realtime_poll', handleLocalEvent);
+    window.removeEventListener('focus', handleLocalEvent);
     if (channel) {
       channel.close();
     }

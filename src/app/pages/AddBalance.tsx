@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Copy, Phone, AlertCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
 import { toast } from 'sonner';
+import { notifyDataChanged } from '../utils/events';
 
 type PaymentMethod = 'bKash' | 'Nagad' | 'Rocket';
 
@@ -58,6 +59,7 @@ export default function AddBalance() {
         transactionId: trx,
         paymentMethod: method,
       });
+      notifyDataChanged('wallet');
       toast.success('Add-money request submitted');
       navigate('/user/profile');
     } catch (error) {

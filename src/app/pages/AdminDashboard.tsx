@@ -71,18 +71,31 @@ export default function AdminDashboard() {
     loadTransactions();
 
     // Listen for real-time payments submitted from user side (same browser/device)
-    const unsubscribe = subscribeToRealtimeEvents('payments', () => {
+    const unsubscribePayments = subscribeToRealtimeEvents('payments', () => {
       loadTransactions(false);
+    });
+    const unsubscribeWallet = subscribeToRealtimeEvents('wallet', () => {
+      if (activeSection === 'wallet') {
+        void Promise.all([
+          api.getAdminWalletRequests(),
+          api.getAdminWalletTransactions(),
+        ]).then(([requests, transactions]) => {
+          setWalletRequests(requests.items);
+          setWalletTransactions(transactions.items);
+        }).catch(() => undefined);
+      }
+    });
+    const unsubscribeUsers = subscribeToRealtimeEvents('users', () => {
+      if (activeSection === 'users') {
+        void loadUsers();
+      }
     });
 
     // Silent polling for cross-device real-time sync (e.g. mobile admin vs laptop user)
-    const interval = setInterval(() => {
-      loadTransactions(false);
-    }, 10000);
-
     return () => {
-      unsubscribe();
-      clearInterval(interval);
+      unsubscribePayments();
+      unsubscribeWallet();
+      unsubscribeUsers();
     };
   }, [navigate]);
 
@@ -153,18 +166,27 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+
     if (activeSection === 'users') {
       loadUsers();
+      unsubscribe = subscribeToRealtimeEvents('users', loadUsers);
     }
     if (activeSection === 'wallet') {
-      void Promise.all([
+      const loadWalletData = () => Promise.all([
         api.getAdminWalletRequests(),
         api.getAdminWalletTransactions(),
       ]).then(([requests, transactions]) => {
         setWalletRequests(requests.items);
         setWalletTransactions(transactions.items);
       }).catch((error) => toast.error(error instanceof Error ? error.message : 'Wallet load failed'));
+      void loadWalletData();
+      unsubscribe = subscribeToRealtimeEvents('wallet', () => {
+        void loadWalletData();
+      });
     }
+
+    return () => unsubscribe?.();
   }, [activeSection]);
 
   useEffect(() => {
@@ -367,6 +389,7 @@ export default function AdminDashboard() {
           <div className="flex flex-wrap gap-1">
             {sectionTabs.map((tab) => (
               <button
+                type="button"
                 key={tab.id}
                 onClick={() => setActiveSection(tab.id)}
                 className={`shrink-0 whitespace-nowrap rounded-md px-3 sm:px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
@@ -397,8 +420,8 @@ export default function AdminDashboard() {
                     </div>
                     {request.status === 'PENDING' && (
                       <div className="flex gap-2">
-                        <button onClick={async () => { await api.approveWalletRequest(request.id); toast.success('Wallet approved'); notifyDataChanged('payments'); setActiveSection('wallet'); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Approve</button>
-                        <button onClick={async () => { await api.rejectWalletRequest(request.id); toast.success('Wallet request rejected'); setActiveSection('wallet'); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Reject</button>
+                        <button type="button" onClick={async () => { await api.approveWalletRequest(request.id); toast.success('Wallet approved'); notifyDataChanged('payments'); notifyDataChanged('wallet'); notifyDataChanged('users'); setActiveSection('wallet'); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Approve</button>
+                        <button type="button" onClick={async () => { await api.rejectWalletRequest(request.id); toast.success('Wallet request rejected'); notifyDataChanged('wallet'); setActiveSection('wallet'); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Reject</button>
                       </div>
                     )}
                   </div>

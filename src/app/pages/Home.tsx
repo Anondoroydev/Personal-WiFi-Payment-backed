@@ -155,6 +155,36 @@ export default function Home() {
     const unsubscribe = subscribeToRealtimeEvents('payments', () => {
       loadTransactions(false);
     });
+    const unsubscribeWallet = subscribeToRealtimeEvents('wallet', () => {
+      const userStr = localStorage.getItem("currentUser");
+      if (userStr) {
+        api.getWalletBalance()
+          .then((wallet) => setWalletBalance(wallet.balance))
+          .catch(() => setWalletBalance(0));
+      }
+    });
+    const unsubscribePackages = subscribeToRealtimeEvents('packages', () => {
+      api.getPackages().then((backendPkgs) => {
+        setPackages(backendPkgs.map((pkg, index) => ({
+          id: pkg.id,
+          name: pkg.name,
+          speed: pkg.type === 'TV' ? '80 Mbps' : pkg.price >= 100 ? '15 Mbps' : pkg.price >= 50 ? '10 Mbps' : '5 Mbps',
+          duration: pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`,
+          price: pkg.price,
+          features: pkg.type === 'TV'
+            ? ['শুধু টিভির জন্য', '৩০ দিন ভ্যালিড', 'প্রিমিয়াম সাপোর্ট']
+            : ['১টা ডিভাইস', `${pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`} ভ্যালিড`, 'সাপোর্ট'],
+          popular: pkg.price === 50,
+          color: index % 4 === 0
+            ? 'from-blue-500 to-cyan-500'
+            : index % 4 === 1
+              ? 'from-purple-500 to-pink-500'
+              : index % 4 === 2
+                ? 'from-orange-500 to-red-500'
+                : 'from-indigo-500 to-purple-600',
+        })));
+      }).catch(() => undefined);
+    });
 
     // Silent polling for cross-device real-time sync (e.g. admin on mobile approves payment for user on laptop)
     const interval = setInterval(() => {
@@ -171,6 +201,8 @@ export default function Home() {
 
     return () => {
       unsubscribe();
+      unsubscribeWallet();
+      unsubscribePackages();
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };

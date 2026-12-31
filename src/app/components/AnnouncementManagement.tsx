@@ -3,7 +3,7 @@ import { Megaphone, Plus, Edit, Trash2, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../services/api";
 import { formatBanglaDateTime } from "../utils/date";
-import { notifyDataChanged } from "../utils/events";
+import { notifyDataChanged, subscribeToRealtimeEvents } from "../utils/events";
 
 interface Announcement {
   id: string;
@@ -27,6 +27,8 @@ export function AnnouncementManagement() {
 
   useEffect(() => {
     loadAnnouncements();
+    const unsubscribe = subscribeToRealtimeEvents('announcements', loadAnnouncements);
+    return unsubscribe;
   }, []);
 
   const loadAnnouncements = async () => {

@@ -5,7 +5,7 @@ import { api } from '../services/api';
 import { Transaction } from './Home';
 import { copyToClipboard } from '../utils/clipboard';
 
-import { subscribeToRealtimeEvents } from '../utils/events';
+import { subscribeToRealtimeEvents, notifyDataChanged } from '../utils/events';
 import { formatBanglaDateTime } from '../utils/date';
 import { getValidityInfo } from '../utils/validity';
 import { getUsageEstimate } from '../utils/usage';
@@ -31,6 +31,7 @@ export default function UserProfile() {
 
   useEffect(() => {
     let unsubscribe: () => void;
+    let unsubscribeWallet: () => void;
     let handleVisibility: () => void;
 
     // Check if user is logged in
@@ -52,6 +53,9 @@ export default function UserProfile() {
     unsubscribe = subscribeToRealtimeEvents('payments', () => {
       loadUserTransactions(user.id, true);
     });
+    unsubscribeWallet = subscribeToRealtimeEvents('wallet', () => {
+      loadUserTransactions(user.id, true);
+    });
 
     // Silent polling for cross-device real-time sync
     const interval = setInterval(() => {
@@ -71,6 +75,9 @@ export default function UserProfile() {
       }
       if (unsubscribe) {
         unsubscribe();
+      }
+      if (unsubscribeWallet) {
+        unsubscribeWallet();
       }
       clearInterval(interval);
     };
@@ -176,6 +183,7 @@ export default function UserProfile() {
         transactionId: trx,
         paymentMethod: addMethod,
       });
+      notifyDataChanged('wallet');
       setShowAddMoney(false);
       setAddAmount('');
       setAddPhone('');
