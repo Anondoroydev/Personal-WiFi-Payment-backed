@@ -51,9 +51,11 @@ export interface Transaction {
   status: "completed" | "pending" | "failed";
   wifiPassword?: string;
   approvedAt?: string;
+  packageDuration?: number;
   userId?: string;
   voucherUsername?: string;
   voucherPassword?: string;
+  voucherId?: string;
   createdAt?: string;
   [key: string]: unknown;
 }
@@ -210,16 +212,45 @@ export default function Home() {
     }
   };
 
-  const handleSelectPackage = (pkg: WiFiPackage) => {
+  const handleSelectPackage = async (pkg: WiFiPackage) => {
     const userStr = localStorage.getItem('currentUser');
-    if (!userStr) {
-      toast.error('পেমেন্ট করার জন্য অনুগ্রহ করে প্রথমে লগইন করুন।');
+    const userToken = localStorage.getItem('userToken');
+    if (!userStr || !userToken) {
+      toast.error('প্যাকেজ কিনতে অনুগ্রহ করে প্রথমে লগইন করুন।');
+      localStorage.removeItem('currentUser');
       navigate('/login');
       return;
     }
-    setSelectedPackage(pkg);
-    setShowPaymentForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    try {
+      const backendPkgs = await api.getPackages();
+      const matched = backendPkgs.find((item) => item.price === pkg.price);
+      if (!matched) throw new Error('প্যাকেজটি পাওয়া যায়নি');
+      const result = await api.purchasePackage(matched.id);
+      const voucher = (result.payment as any)?.voucher;
+      toast.success(
+        voucher
+          ? `প্যাকেজ কিনা হয়েছে। Voucher: ${voucher.username}`
+          : `প্যাকেজ কিনা হয়েছে। Wallet balance: ৳${result.balance}`,
+      );
+      await loadTransactions(false);
+      notifyDataChanged('payments');
+      notifyDataChanged('vouchers');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Package purchase failed';
+      if (message.includes('Unauthorized') || message.includes('মেয়াদ শেষ')) {
+        localStorage.removeItem('userToken');
+        localStorage.removeItem('currentUser');
+        toast.error('লগইন সেশন মেয়াদ শেষ। আবার লগইন করুন।');
+        navigate('/login');
+        return;
+      }
+      if (message.toLowerCase().includes('balance') || message.includes('402')) {
+        toast.info('ব্যালেন্স যথেষ্ট নয়। আগে টাকা Add করুন।');
+        navigate('/add-balance');
+      } else {
+        toast.error(message);
+      }
+    }
   };
 
   const handlePaymentSubmit = async (
@@ -320,6 +351,14 @@ export default function Home() {
                 <span className="hidden sm:inline">০১৮২৬৩৩৯০৯৮</span>
                 <span className="sm:hidden">কল</span>
               </button>
+              {localStorage.getItem('adminToken') && (
+                <button
+                  onClick={() => navigate('/admin/dashboard')}
+                  className="flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white sm:px-4"
+                >
+                  অ্যাডমিন প্যানেল
+                </button>
+              )}
               {currentUser ? (
                 <button
                   onClick={() => navigate("/user/profile")}
@@ -460,7 +499,7 @@ export default function Home() {
                   </span>
                 </h1>
                 <p className="text-lg sm:text-xl text-purple-100 mb-8 sm:mb-10 max-w-xl mx-auto lg:mx-0">
-                  bKash ও Nagad দিয়ে সহজেই রিচার্জ করুন। তাৎক্ষণিক সংযোগ পান।
+                  bKash, Nagad ও Rocket দিয়ে সহজেই রিচার্জ করুন।
                 </p>
                 <div className="flex flex-col sm:flex-row gap-4 justify-center lg:justify-start">
                   <button
@@ -487,12 +526,12 @@ export default function Home() {
                     <p className="text-sm text-emerald-50/80 mt-1">সর্বোচ্চ গতি</p>
                   </div>
                   <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4">
-                    <div className="text-3xl font-black">৯৯.৯%</div>
-                    <p className="text-sm text-emerald-50/80 mt-1">আপটাইম</p>
+                    <div className="text-xl font-black">সকাল ৯টা–রাত ১০টা</div>
+                    <p className="text-sm text-emerald-50/80 mt-1">সাপোর্ট সময়</p>
                   </div>
                   <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4">
-                    <div className="text-3xl font-black">১০০০+</div>
-                    <p className="text-sm text-emerald-50/80 mt-1">গ্রাহক</p>
+                    <div className="text-xl font-black">দ্রুত যাচাই</div>
+                    <p className="text-sm text-emerald-50/80 mt-1">সাধারণত ৫–১০ মিনিট</p>
                   </div>
                 </div>
               </div>
@@ -556,17 +595,13 @@ export default function Home() {
                     <div className="w-8 h-8 bg-orange-600 rounded-lg flex items-center justify-center">
                       <span className="text-white font-bold text-xs">N</span>
                     </div>
-                    <span className="font-bold text-gray-900 text-sm">
-                      Nagad
-                    </span>
+                    <span className="font-bold text-gray-900 text-sm">Nagad</span>
                   </div>
                   <div className="bg-white rounded-md px-4 py-2 shadow-sm flex items-center gap-2">
-                    <div className="w-8 h-8 bg-purple-600 rounded-lg flex items-center justify-center">
+                    <div className="w-8 h-8 bg-purple-700 rounded-lg flex items-center justify-center">
                       <span className="text-white font-bold text-xs">R</span>
                     </div>
-                    <span className="font-bold text-gray-900 text-sm">
-                      Rocket
-                    </span>
+                    <span className="font-bold text-gray-900 text-sm">Rocket</span>
                   </div>
                 </div>
               </div>
@@ -581,13 +616,13 @@ export default function Home() {
               </div>
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 text-center">
                 <TrendingUp className="w-8 h-8 text-green-300 mx-auto mb-2" />
-                <div className="text-2xl font-black">৯৯.৯%</div>
-                <p className="text-sm text-emerald-50/80 mt-1">আপটাইম</p>
+                <div className="text-lg font-black">সকাল ৯টা–রাত ১০টা</div>
+                <p className="text-sm text-emerald-50/80 mt-1">সাপোর্ট সময়</p>
               </div>
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 text-center">
                 <Award className="w-8 h-8 text-pink-300 mx-auto mb-2" />
-                <div className="text-2xl font-black">১০০০+</div>
-                <p className="text-sm text-emerald-50/80 mt-1">গ্রাহক</p>
+                <div className="text-lg font-black">৫–১০ মিনিট</div>
+                <p className="text-sm text-emerald-50/80 mt-1">যাচাই সময়</p>
               </div>
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 text-center">
                 <Star className="w-8 h-8 text-yellow-300 mx-auto mb-2" />
@@ -746,7 +781,7 @@ export default function Home() {
                 নিরাপদ পেমেন্ট
               </h3>
               <p className="text-gray-600">
-                bKash ও Nagad - সম্পূর্ণ নিরাপদ লেনদেন
+                bKash, Nagad ও Rocket — নিরাপদ পেমেন্ট
               </p>
             </div>
 
@@ -755,7 +790,7 @@ export default function Home() {
                 <Phone className="w-8 h-8 text-white" />
               </div>
               <h3 className="text-xl font-bold text-gray-900 mb-2">
-                ২৪/৭ সাপোর্ট
+                সকাল ৯টা–রাত ১০টা সাপোর্ট
               </h3>
               <p className="text-gray-600">সবসময় আপনার সেবায় প্রস্তুত</p>
             </div>
@@ -789,7 +824,7 @@ export default function Home() {
                   → প্যাকেজ সমূহ
                 </button>
                 <button
-                  onClick={() => document.getElementById("packages")?.scrollIntoView({ behavior: 'smooth' })}
+                  onClick={() => currentUser ? navigate("/user/profile") : navigate("/login")}
                   className="block text-gray-400 hover:text-white transition-colors"
                 >
                   → লেনদেনের ইতিহাস
@@ -820,6 +855,14 @@ export default function Home() {
                   <div className="bg-orange-600 px-3 py-1 rounded text-xs font-bold">
                     Nagad
                   </div>
+                  <div className="bg-purple-700 px-3 py-1 rounded text-xs font-bold">
+                    Rocket
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-3 pt-2 text-xs text-gray-400">
+                  <button type="button" onClick={() => navigate('/policies/terms')} className="hover:text-white">Terms</button>
+                  <button type="button" onClick={() => navigate('/policies/privacy')} className="hover:text-white">Privacy</button>
+                  <button type="button" onClick={() => navigate('/policies/refund')} className="hover:text-white">Refund Policy</button>
                 </div>
               </div>
             </div>

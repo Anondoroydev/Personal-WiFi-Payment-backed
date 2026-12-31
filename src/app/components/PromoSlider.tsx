@@ -19,7 +19,7 @@ const slides: Slide[] = [
     id: 2,
     imageUrl: 'https://images.unsplash.com/photo-1758598304167-ebf66988f924?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxtb2JpbGUlMjBwYXltZW50JTIwZGlnaXRhbCUyMHRyYW5zYWN0aW9ufGVufDF8fHx8MTc3MzU0NTY0M3ww&ixlib=rb-4.1.0&q=80&w=1080',
     title: '১০০% নিরাপদ পেমেন্ট',
-    subtitle: 'bKash ও Nagad - সম্পূর্ণ নিরাপদ লেনদেন'
+    subtitle: 'bKash - সম্পূর্ণ নিরাপদ লেনদেন'
   },
   {
     id: 3,

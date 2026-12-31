@@ -47,6 +47,7 @@ export default function UserSignup() {
       localStorage.removeItem('adminPhone');
 
       localStorage.setItem('userToken', data.token);
+      if (data.refreshToken) localStorage.setItem('refreshToken', data.refreshToken);
       localStorage.setItem('currentUser', JSON.stringify(data.user));
       window.dispatchEvent(new Event("storage"));
       navigate('/user/profile', { replace: true });

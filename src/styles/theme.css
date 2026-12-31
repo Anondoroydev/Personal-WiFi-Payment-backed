@@ -166,6 +166,47 @@
     }
   }
 
+  *:focus,
+  *:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+    scale: 1 !important;
+    transform: none !important;
+  }
+
+  *:hover,
+  *:active {
+    outline: none !important;
+    box-shadow: none !important;
+    scale: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (min-width: 1600px) and (min-height: 900px) {
+    :root {
+      --font-size: 18px;
+    }
+
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea {
+      min-height: 3rem;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where(a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"]) {
+      transition: none;
+    }
+  }
+
   .animate-bounce-in {
     animation: bounce-in 0.5s ease-out;
   }

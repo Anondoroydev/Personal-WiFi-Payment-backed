@@ -21,6 +21,10 @@ export const router = createBrowserRouter([
         lazy: () => import("./pages/Contact").then(({ default: Component }) => ({ Component })),
       },
       {
+        path: "policies/:type",
+        lazy: () => import("./pages/Policies").then(({ default: Component }) => ({ Component })),
+      },
+      {
         path: "user/signup",
         lazy: () => import("./pages/UserSignup").then(({ default: Component }) => ({ Component })),
       },
@@ -37,6 +41,10 @@ export const router = createBrowserRouter([
       {
         Component: ProtectedRoute,
         children: [
+          {
+            path: "add-balance",
+            lazy: () => import("./pages/AddBalance").then(({ default: Component }) => ({ Component })),
+          },
           {
             path: "user/profile",
             lazy: () => import("./pages/UserProfile").then(({ default: Component }) => ({ Component })),

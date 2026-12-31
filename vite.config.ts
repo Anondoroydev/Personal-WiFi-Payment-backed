@@ -20,7 +20,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'https://personal-wi-fi-payment.vercel.app',
+        target: 'http://localhost:3002',
         changeOrigin: true,
         secure: true,
       },

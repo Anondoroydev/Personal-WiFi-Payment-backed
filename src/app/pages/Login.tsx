@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, Phone, ArrowLeft, Wifi, UserPlus } from 'lucide-react';
+import { Lock, Phone, ArrowLeft, Wifi, UserPlus, Eye, EyeOff } from 'lucide-react';
 import { api } from '../services/api';
 
 export default function Login() {
@@ -9,6 +9,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [showPasswordResetHelp, setShowPasswordResetHelp] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -25,6 +26,7 @@ export default function Login() {
       try {
         const adminRes = await api.adminLogin(phoneNumber, password);
         localStorage.setItem('adminToken', adminRes.token);
+        if (adminRes.refreshToken) localStorage.setItem('refreshToken', adminRes.refreshToken);
         localStorage.setItem('adminUser', JSON.stringify(adminRes.user));
         window.dispatchEvent(new Event('storage'));
         navigate('/admin/dashboard', { replace: true });
@@ -33,11 +35,13 @@ export default function Login() {
         const data = await api.userLogin(phoneNumber, password);
         if (data.user.role === 'ADMIN') {
           localStorage.setItem('adminToken', data.token);
+          if (data.refreshToken) localStorage.setItem('refreshToken', data.refreshToken);
           localStorage.setItem('adminUser', JSON.stringify(data.user));
           window.dispatchEvent(new Event('storage'));
           navigate('/admin/dashboard', { replace: true });
         } else {
           localStorage.setItem('userToken', data.token);
+          if (data.refreshToken) localStorage.setItem('refreshToken', data.refreshToken);
           localStorage.setItem('currentUser', JSON.stringify(data.user));
           window.dispatchEvent(new Event('storage'));
           navigate('/user/profile', { replace: true });
@@ -112,7 +116,7 @@ export default function Login() {
                   <Lock className="h-5 w-5 text-gray-400" />
                 </div>
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   id="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -120,6 +124,14 @@ export default function Login() {
                   required
                   className="block w-full pl-10 pr-3 py-3 border border-gray-300 rounded-lg bg-white text-gray-900 focus:ring-2 focus:ring-pink-500 focus:border-transparent"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500"
+                  aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখান'}
+                >
+                  {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
               </div>
               <div className="mt-2 text-right">
                 <button
@@ -132,11 +144,9 @@ export default function Login() {
               </div>
               {showPasswordResetHelp && (
                 <p role="status" className="mt-3 rounded-lg border border-purple-200 bg-purple-50 p-3 text-sm text-purple-800">
-                  পাসওয়ার্ড রিসেট করতে{' '}
-                  <a href="tel:01826339098" className="font-semibold underline hover:text-purple-900">
-                    01826339098
-                  </a>{' '}
-                  নম্বরে যোগাযোগ করুন।
+                  <button type="button" onClick={() => navigate('/forgot-password')} className="font-semibold underline hover:text-purple-900">
+                    ফোন নম্বর দিয়ে নিজে পাসওয়ার্ড রিসেট করুন
+                  </button>
                 </p>
               )}
             </div>

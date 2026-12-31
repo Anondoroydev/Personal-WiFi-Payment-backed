@@ -47,7 +47,7 @@ export function VoucherManagement() {
   const [packages, setPackages] = useState<ApiPackage[]>([]);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [filter, setFilter] = useState<"AVAILABLE" | "USED">("AVAILABLE");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [packageId, setPackageId] = useState("");
@@ -302,7 +302,7 @@ export function VoucherManagement() {
             Voucher Management
           </h2>
           <p className="text-sm text-gray-500 font-medium mt-0.5">
-            Available Vouchers: <span className="font-bold text-emerald-600">{stats.available}</span> | Used: <span className="font-bold text-gray-600">{stats.used}</span>
+            {loading ? 'Loading voucher statistics...' : <>Available Vouchers: <span className="font-bold text-emerald-600">{stats.available}</span> | Used: <span className="font-bold text-gray-600">{stats.used}</span></>}
           </p>
         </div>
       </div>
@@ -487,7 +487,7 @@ export function VoucherManagement() {
             <div className="flex min-w-0 items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="break-all font-mono font-bold text-gray-900">{v.username}</p>
-                <p className="mt-1 break-all font-mono text-sm text-gray-700">{v.password}</p>
+                <p className="mt-1 break-all font-mono text-sm text-gray-700">••••••••</p>
               </div>
               <button
                 type="button"
@@ -545,7 +545,7 @@ export function VoucherManagement() {
                 <td className="py-3 px-3">
                   <span className="font-mono font-bold text-gray-900">{v.username}</span>
                 </td>
-                <td className="py-3 px-3 font-mono font-bold text-gray-700">{v.password}</td>
+                <td className="py-3 px-3 font-mono font-bold text-gray-700">••••••••</td>
                 <td className="py-3 px-3">
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold bg-purple-100 text-purple-900 border border-purple-200 shadow-sm">
                     📦 {v.package?.name || "Unknown"}

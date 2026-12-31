@@ -1,13 +1,43 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Wifi, Key, User, ArrowRight, ShieldCheck, Info, Zap, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../services/api';
 import { PENDING_VOUCHER_PAYMENT_KEY } from '../utils/events';
+import { getValidityInfo } from '../utils/validity';
 
 // Router login target and optional branding
 const ROUTER_IP = (import.meta as any).env?.VITE_MIKROTIK_IP ?? 'http://10.10.10.1';
 const SITE_LOGO = (import.meta as any).env?.VITE_SITE_LOGO ?? undefined;
 const SITE_NAME = (import.meta as any).env?.VITE_SITE_NAME ?? undefined;
+const ACTIVE_VOUCHER_MAC_KEY = 'activeVoucherDeviceMac';
+
+function getCountdownParts(expiry: Date) {
+  const totalSeconds = Math.max(0, Math.floor((expiry.getTime() - Date.now()) / 1000));
+  return [
+    { value: Math.floor(totalSeconds / 86400), label: 'দিন' },
+    { value: Math.floor((totalSeconds % 86400) / 3600), label: 'ঘণ্টা' },
+    { value: Math.floor((totalSeconds % 3600) / 60), label: 'মিনিট' },
+    { value: totalSeconds % 60, label: 'সেকেন্ড' },
+  ];
+}
+
+function getDeviceMacStatus() {
+  const candidates = [
+    (window as any).deviceMacAddress,
+    new URLSearchParams(window.location.search).get('mac'),
+    localStorage.getItem('deviceMac'),
+    (import.meta as any).env?.VITE_DEVICE_MAC,
+  ];
+  const mac = candidates
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.replace(/[^a-fA-F0-9]/g, '').toUpperCase())
+    .find((value) => /^[A-F0-9]{12}$/.test(value));
+
+  return {
+    mac,
+    isPrivate: !!mac && ['2', '6', 'A', 'E'].includes(mac[1]),
+  };
+}
 
 interface ApprovedVoucherPayment {
   id: string;
@@ -15,18 +45,26 @@ interface ApprovedVoucherPayment {
   voucherUsername?: string;
   voucherPassword?: string;
   wifiPassword?: string;
+  voucherId?: string;
+  packageDuration?: number;
   packageName: string;
+  approvedAt?: string | null;
   createdAt?: string;
+}
+
+function isConnectableVoucher(payment: ApprovedVoucherPayment) {
+  return (
+    payment.status === 'completed' &&
+    !!payment.voucherId &&
+    !!payment.voucherUsername &&
+    !!(payment.voucherPassword || payment.wifiPassword) &&
+    !getValidityInfo(payment.approvedAt, payment.packageName, payment.packageDuration).expired
+  );
 }
 
 function getLatestApprovedVoucher(payments: ApprovedVoucherPayment[] | undefined) {
   return payments
-    ?.filter(
-      (payment) =>
-        payment.status === 'completed' &&
-        payment.voucherUsername &&
-        (payment.voucherPassword || payment.wifiPassword),
-    )
+    ?.filter(isConnectableVoucher)
     .sort(
       (first, second) =>
         Date.parse(second.createdAt ?? '') - Date.parse(first.createdAt ?? ''),
@@ -36,28 +74,118 @@ function getLatestApprovedVoucher(payments: ApprovedVoucherPayment[] | undefined
 export function VoucherLoginForm() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [privateMacWarning, setPrivateMacWarning] = useState(false);
+  const [macCheckComplete, setMacCheckComplete] = useState(false);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
-  const [latestVoucher, setLatestVoucher] = useState<{ id: string; username: string; password: string; packageName: string } | null>(null);
+  const [latestVoucher, setLatestVoucher] = useState<{
+    id: string;
+    voucherId?: string;
+    username: string;
+    password: string;
+    packageName: string;
+    packageDuration?: number;
+    usedAt?: string | null;
+  } | null>(null);
   const [connectionMessage, setConnectionMessage] = useState('');
+  const [hasWalletBalance, setHasWalletBalance] = useState(false);
+  const [accountSessionValid, setAccountSessionValid] = useState(false);
+  const [isBrowserOnline, setIsBrowserOnline] = useState(() => navigator.onLine);
+  const [macChanged, setMacChanged] = useState(false);
+  const [, setValidityTick] = useState(0);
   const credentialsEdited = useRef(false);
+  const macRetryButton = useRef<HTMLButtonElement>(null);
+
+  const refreshMacStatus = useCallback(() => {
+    const status = getDeviceMacStatus();
+    const activeMac = sessionStorage.getItem(ACTIVE_VOUCHER_MAC_KEY);
+    if (activeMac && status.mac && activeMac !== status.mac) setMacChanged(true);
+    setPrivateMacWarning(status.isPrivate);
+    setMacCheckComplete(true);
+  }, []);
+
+  const rememberActiveDeviceMac = () => {
+    const mac = getDeviceMacStatus().mac;
+    if (mac) sessionStorage.setItem(ACTIVE_VOUCHER_MAC_KEY, mac);
+    else sessionStorage.removeItem(ACTIVE_VOUCHER_MAC_KEY);
+    setMacChanged(false);
+  };
+
+  useEffect(() => {
+    refreshMacStatus();
+    window.addEventListener('focus', refreshMacStatus);
+    document.addEventListener('visibilitychange', refreshMacStatus);
+    return () => {
+      window.removeEventListener('focus', refreshMacStatus);
+      document.removeEventListener('visibilitychange', refreshMacStatus);
+    };
+  }, [refreshMacStatus]);
+
+  useEffect(() => {
+    if (privateMacWarning) macRetryButton.current?.focus({ preventScroll: true });
+  }, [privateMacWarning]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setValidityTick((tick) => tick + 1);
+      if (!localStorage.getItem('userToken')) setAccountSessionValid(false);
+      refreshMacStatus();
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [refreshMacStatus]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => {
+      setIsBrowserOnline(false);
+      setAccountSessionValid(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
     let checking = false;
+    const clearSessionState = () => {
+      setAccountSessionValid(false);
+      setHasWalletBalance(false);
+      setLatestVoucher(null);
+      setConnectionMessage('');
+      setUsername('');
+      setPassword('');
+      credentialsEdited.current = false;
+    };
     const checkApprovedVoucher = async () => {
-      if (!localStorage.getItem('userToken')) return;
+      if (!macCheckComplete) return;
+      if (!localStorage.getItem('userToken')) {
+        clearSessionState();
+        return;
+      }
       if (checking) return;
       checking = true;
       try {
         const data = await api.getUserPayments();
         if (!active) return;
+        setAccountSessionValid(true);
+        try {
+          const wallet = await api.getWalletBalance();
+          if (active) setHasWalletBalance(wallet.balance > 0);
+        } catch (error) {
+          if (active) {
+            toast.error(error instanceof Error ? error.message : 'Wallet balance লোড করা যায়নি।');
+          }
+        }
 
         const pendingPaymentId = localStorage.getItem(PENDING_VOUCHER_PAYMENT_KEY);
         const approvedPayments = data.payments as ApprovedVoucherPayment[] | undefined;
         const latestApproved = getLatestApprovedVoucher(approvedPayments);
         const approved =
-          approvedPayments?.find((payment) => payment.id === pendingPaymentId && payment.status === 'completed') ??
+          approvedPayments?.find((payment) => payment.id === pendingPaymentId && isConnectableVoucher(payment)) ??
           latestApproved;
         if (approved) {
           const voucherUsername = approved.voucherUsername;
@@ -66,28 +194,57 @@ export function VoucherLoginForm() {
 
           setLatestVoucher({
             id: approved.id,
+            voucherId: approved.voucherId,
             username: voucherUsername,
             password: voucherPassword,
             packageName: approved.packageName,
+            packageDuration: approved.packageDuration,
+            usedAt: approved.approvedAt,
           });
 
-          if (pendingPaymentId && pendingPaymentId === approved.id) {
-            localStorage.removeItem(PENDING_VOUCHER_PAYMENT_KEY);
+          if (pendingPaymentId && pendingPaymentId === approved.id && !privateMacWarning) {
+            if (getDeviceMacStatus().isPrivate) {
+              setPrivateMacWarning(true);
+              setConnectionMessage('Private/Random MAC পাওয়া গেছে। Device MAC নির্বাচন করে “আবার পরীক্ষা করুন” চাপুন।');
+              return;
+            }
             credentialsEdited.current = false;
             setUsername(voucherUsername);
             setPassword(voucherPassword);
             setConnectionMessage(
               'আপনার পেমেন্ট অনুমোদিত হয়েছে! এই একই ডিভাইস ও WiFi সংযোগের MAC ঠিক রেখেই ভাউচার দিয়ে স্বয়ংক্রিয়ভাবে কানেক্ট করা হচ্ছে।',
             );
+            if (!approved.voucherId) throw new Error('Voucher activation information is missing. Refresh and try again.');
+            await api.activateVoucher(approved.voucherId);
+            rememberActiveDeviceMac();
+            setAccountSessionValid(false);
+            localStorage.removeItem(PENDING_VOUCHER_PAYMENT_KEY);
             submitRouterLogin(voucherUsername, voucherPassword, '_self');
+          } else if (pendingPaymentId && pendingPaymentId === approved.id && privateMacWarning) {
+            setConnectionMessage('Private/Random MAC পাওয়া গেছে। Device MAC নির্বাচন করে “আবার পরীক্ষা করুন” চাপুন।');
           } else if (!credentialsEdited.current) {
             setUsername(voucherUsername);
             setPassword(voucherPassword);
           }
+        } else {
+          setLatestVoucher(null);
+          if (!credentialsEdited.current) {
+            setUsername('');
+            setPassword('');
+          }
         }
       } catch (error) {
         if (active) {
-          toast.error(error instanceof Error ? error.message : 'ভাউচার লোড করা যায়নি। আবার চেষ্টা করুন।');
+          const message = error instanceof Error ? error.message : 'ভাউচার লোড করা যায়নি। আবার চেষ্টা করুন।';
+          setAccountSessionValid(false);
+          if (message.includes('Unauthorized')) {
+            localStorage.removeItem('userToken');
+            localStorage.removeItem('refreshToken');
+            localStorage.removeItem('currentUser');
+            clearSessionState();
+          } else {
+            toast.error(message);
+          }
         }
       } finally {
         checking = false;
@@ -99,12 +256,19 @@ export function VoucherLoginForm() {
     const interval = window.setInterval(() => {
       void checkApprovedVoucher();
     }, 10000);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== 'userToken' && event.key !== null) return;
+      if (event.newValue) void checkApprovedVoucher();
+      else clearSessionState();
+    };
+    window.addEventListener('storage', handleStorage);
 
     return () => {
       active = false;
       window.clearInterval(interval);
+      window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [macCheckComplete, privateMacWarning]);
 
   const handleAutoFill = async () => {
     if (!localStorage.getItem('userToken')) {
@@ -127,9 +291,12 @@ export function VoucherLoginForm() {
 
       setLatestVoucher({
         id: approved.id,
+        voucherId: approved.voucherId,
         username: voucherUsername,
         password: voucherPassword,
         packageName: approved.packageName,
+        packageDuration: approved.packageDuration,
+        usedAt: approved.approvedAt,
       });
       credentialsEdited.current = false;
       setUsername(voucherUsername);
@@ -156,7 +323,15 @@ export function VoucherLoginForm() {
       const voucherUsername = approved?.voucherUsername;
       const voucherPassword = approved?.voucherPassword || approved?.wifiPassword;
       if (voucherUsername && voucherPassword) {
-        setLatestVoucher({ id: approved.id, username: voucherUsername, password: voucherPassword, packageName: approved.packageName });
+        setLatestVoucher({
+          id: approved.id,
+          voucherId: approved.voucherId,
+          username: voucherUsername,
+          password: voucherPassword,
+          packageName: approved.packageName,
+          packageDuration: approved.packageDuration,
+          usedAt: approved.approvedAt,
+        });
         if (!credentialsEdited.current) {
           setUsername(voucherUsername);
           setPassword(voucherPassword);
@@ -209,14 +384,61 @@ export function VoucherLoginForm() {
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!latestVoucher) {
+      toast.info(hasWalletBalance ? 'Balance দিয়ে package কিনে voucher নিন।' : 'আগে টাকা Add করে voucher কিনুন।');
+      return;
+    }
+    if (getValidityInfo(latestVoucher.usedAt, latestVoucher.packageName, latestVoucher.packageDuration).expired) {
+      setLatestVoucher(null);
+      toast.info('ভাউচারের মেয়াদ শেষ। নতুন voucher কিনুন।');
+      return;
+    }
+    if (privateMacWarning || getDeviceMacStatus().isPrivate) {
+      setPrivateMacWarning(true);
+      toast.error('Private/Random MAC ব্যবহার করা যাবে না। Device MAC নির্বাচন করে reconnect করুন।');
+      return;
+    }
     if (!username.trim() || !password.trim()) {
       toast.error('ইউজারনেম ও পাসওয়ার্ড দিন');
       return;
     }
 
-    toast.success('রাউটারে লগইন পাঠানো হচ্ছে');
-    submitRouterLogin(username, password, '_blank');
+    if (!latestVoucher.voucherId) {
+      toast.error('ভাউচার তথ্য পাওয়া যায়নি। আবার Auto Fill করুন।');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await api.activateVoucher(latestVoucher.voucherId);
+      rememberActiveDeviceMac();
+      setAccountSessionValid(false);
+      toast.success('রাউটারে লগইন পাঠানো হচ্ছে');
+      submitRouterLogin(username, password, '_blank');
+    } catch (error) {
+      setLoading(false);
+      toast.error(error instanceof Error ? error.message : 'ভাউচার সক্রিয় করা যায়নি। আবার চেষ্টা করুন।');
+    }
   };
+
+  const voucherValidity = latestVoucher
+    ? getValidityInfo(latestVoucher.usedAt, latestVoucher.packageName, latestVoucher.packageDuration)
+    : null;
+  const hasActiveVoucher = !!latestVoucher && !voucherValidity?.expired;
+  const connectFormDisabled = !hasWalletBalance && !hasActiveVoucher;
+  const expiryTime = voucherValidity?.expiry?.getTime();
+  const hasValidExpiry = typeof expiryTime === 'number' && Number.isFinite(expiryTime);
+  const showActiveCountdown =
+    accountSessionValid &&
+    isBrowserOnline &&
+    !privateMacWarning &&
+    !macChanged &&
+    hasActiveVoucher &&
+    !!latestVoucher?.usedAt &&
+    hasValidExpiry;
+  const countdownParts = showActiveCountdown && voucherValidity?.expiry
+    ? getCountdownParts(voucherValidity.expiry)
+    : [];
 
   // Redesigned hero + card layout: unique, modern, and mobile-first
   return (
@@ -242,19 +464,17 @@ export function VoucherLoginForm() {
                   <li className="flex items-center gap-3"><span className="inline-flex items-center justify-center w-7 h-7 rounded bg-white/10"> <Info className="w-4 h-4 text-white" /> </span> প্যাকেজ ভিত্তিক ভাউচার</li>
                 </ul>
 
-                <div className="mt-6 flex gap-3">
-                  <button onClick={handleAutoFill} type="button" className="inline-flex items-center gap-2 bg-white text-indigo-700 px-3 py-2 rounded-lg text-sm font-semibold">
-                    Auto Fill
-                  </button>
-
-                  <button onClick={handleReload} disabled={reloading} className="inline-flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white px-3 py-2 rounded-lg text-sm font-semibold">
-                    <RefreshCw className={`w-4 h-4 ${reloading ? 'animate-spin' : ''}`} /> <span>Reload</span>
-                  </button>
-                </div>
+                {!showActiveCountdown && (
+                  <div className="mt-6 flex gap-3">
+                    <button onClick={handleAutoFill} type="button" className="inline-flex items-center gap-2 bg-white text-indigo-700 px-3 py-2 rounded-lg text-sm font-semibold">
+                      Auto Fill
+                    </button>
+                  </div>
+                )}
 
                 <div className="mt-6 flex items-center gap-3 text-sm text-white/80">
                   {SITE_LOGO ? <img src={SITE_LOGO} alt={SITE_NAME ?? 'Logo'} className="w-8 h-8 object-contain rounded" /> : <div className="px-2 py-1 bg-white/10 rounded">{SITE_NAME ?? document.title ?? 'WiFi Provider'}</div>}
-                  <span className="font-medium">{SITE_NAME ?? 'Your Brand'}</span>
+                  <span className="font-medium">{SITE_NAME ?? 'Personal WiFi Payment'}</span>
                 </div>
               </div>
             </div>
@@ -269,6 +489,36 @@ export function VoucherLoginForm() {
         {/* Right: Elevated card with compact, clear form */}
         <div className="md:col-span-7 order-1 md:order-2 flex items-center justify-center">
           <div className="w-full bg-white rounded-3xl shadow-2xl p-6 sm:p-8 mx-auto max-w-md">
+            {showActiveCountdown ? (
+              <div className="flex min-h-[380px] flex-col items-center justify-center text-center">
+                <div className="flex items-center gap-2 text-lg font-bold text-emerald-800">
+                  <Wifi className="h-5 w-5" />
+                  <span>আপনি WiFi-তে connected</span>
+                </div>
+                <div className="mt-5 flex h-64 w-64 items-center justify-center rounded-full border-[10px] border-emerald-500 bg-white p-5 shadow-[0_0_0_8px_rgba(16,185,129,0.12)] sm:h-72 sm:w-72">
+                  <div role="timer" aria-live="off" className="w-full">
+                    <p className="mb-3 text-xs font-bold uppercase tracking-widest text-slate-500">মেয়াদ বাকি</p>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                      {countdownParts.map((part) => (
+                        <div key={part.label} className="flex flex-col items-center">
+                          <span className="text-3xl font-black leading-none text-slate-900">
+                            {new Intl.NumberFormat('bn-BD').format(part.value)}
+                          </span>
+                          <span className="mt-1 text-xs font-semibold text-slate-500">{part.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <p className="mt-6 text-sm text-slate-500">
+                  মেয়াদ শেষ: {voucherValidity?.exactLabel}
+                </p>
+                <p className="mt-1 text-sm font-semibold text-slate-700">
+                  {latestVoucher?.packageName} · {latestVoucher?.username}
+                </p>
+              </div>
+            ) : (
+              <>
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-lg bg-gradient-to-tr from-indigo-600 to-fuchsia-600 flex items-center justify-center text-white shadow">
@@ -289,9 +539,45 @@ export function VoucherLoginForm() {
             </div>
 
             <form onSubmit={handleConnect} className="space-y-4">
+              {!hasActiveVoucher && (
+                <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                  {voucherValidity?.expired
+                    ? 'ভাউচারের মেয়াদ শেষ। নতুন voucher কিনুন।'
+                    : hasWalletBalance
+                      ? 'Balance দিয়ে package কিনে voucher নিন, তারপর connect করুন।'
+                      : 'আগে টাকা Add করে voucher কিনুন। Voucher পাওয়ার পর Connect form enable হবে।'}
+                </div>
+              )}
+              {privateMacWarning && (
+                <div role="dialog" aria-modal="true" aria-labelledby="private-mac-title" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+                  <div className="w-full max-w-lg rounded-2xl bg-white p-6 text-center shadow-2xl">
+                    <ShieldCheck className="mx-auto h-12 w-12 text-red-600" />
+                    <h3 id="private-mac-title" className="mt-3 text-xl font-bold text-slate-900">Private/Random MAC শনাক্ত হয়েছে</h3>
+                    <p className="mt-2 text-sm text-slate-600">
+                      Wi-Fi settings থেকে MAC type “Phone MAC / Device MAC” করুন, Wi-Fi reconnect করুন, তারপর আবার পরীক্ষা করুন। Device MAC না হওয়া পর্যন্ত voucher login বন্ধ থাকবে।
+                    </p>
+                    <button ref={macRetryButton} type="button" onClick={refreshMacStatus} className="mt-5 rounded-lg bg-slate-900 px-5 py-2.5 text-white">
+                      আবার পরীক্ষা করুন
+                    </button>
+                  </div>
+                </div>
+              )}
               {connectionMessage && (
                 <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                   {connectionMessage}
+                </div>
+              )}
+              {latestVoucher && voucherValidity && !latestVoucher.usedAt && (
+                <div className={`rounded-xl border p-4 text-sm ${voucherValidity.expired ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+                  <p className="font-bold">{latestVoucher.packageName}</p>
+                  <p className="mt-1">
+                    {voucherValidity.label === 'Pending'
+                      ? 'কানেক্ট করলে মেয়াদ শুরু হবে'
+                      : voucherValidity.expired
+                        ? 'ভাউচারের মেয়াদ শেষ'
+                        : `আরও ${voucherValidity.label} বাকি`}
+                  </p>
+                  {voucherValidity.expiry && <p className="mt-1 text-xs">মেয়াদ শেষ: {voucherValidity.exactLabel}</p>}
                 </div>
               )}
               {/* Mobile compact header: shown only on phones for quick actions */}
@@ -308,16 +594,13 @@ export function VoucherLoginForm() {
                   <button onClick={handleAutoFill} type="button" disabled={reloading} className="inline-flex items-center gap-2 bg-slate-100 px-3 py-2 rounded text-sm disabled:opacity-50">
                     {reloading ? 'লোড হচ্ছে...' : 'Auto'}
                   </button>
-                  <button onClick={handleReload} disabled={reloading} className="inline-flex items-center gap-2 bg-slate-50 px-3 py-2 rounded text-sm">
-                    <RefreshCw className={`w-4 h-4 ${reloading ? 'animate-spin' : ''}`} />
-                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-12">
                   <label htmlFor="voucher-username" className="block text-xs font-medium text-slate-600 mb-2">ইউজারনেম</label>
                   <div className="relative">
-                    <input id="voucher-username" value={username} onChange={(e) => { credentialsEdited.current = true; setUsername(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200" placeholder="e.g. user_123" />
+                    <input id="voucher-username" disabled={connectFormDisabled} value={username} onChange={(e) => { credentialsEdited.current = true; setUsername(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="আগে টাকা Add করে voucher কিনুন" />
                     <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"><User className="w-4 h-4" /></div>
                   </div>
                 </div>
@@ -325,20 +608,16 @@ export function VoucherLoginForm() {
                 <div className="sm:col-span-12">
                   <label htmlFor="voucher-password" className="block text-xs font-medium text-slate-600 mb-2">পাসওয়ার্ড</label>
                   <div className="relative">
-                    <input id="voucher-password" type="password" value={password} onChange={(e) => { credentialsEdited.current = true; setPassword(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200" placeholder="••••••" />
+                    <input id="voucher-password" disabled={connectFormDisabled} type="password" value={password} onChange={(e) => { credentialsEdited.current = true; setPassword(e.target.value); }} className="w-full rounded-xl border border-slate-200 px-4 py-4 sm:py-3 text-base sm:text-lg font-mono placeholder-slate-400 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100" placeholder="আগে টাকা Add করে voucher কিনুন" />
                     <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"><Key className="w-4 h-4" /></div>
                   </div>
                 </div>
 
                 <div className="sm:col-span-12 flex flex-col sm:flex-row gap-3 mt-2">
-                  <button type="submit" disabled={loading} className="flex-1 inline-flex items-center justify-center gap-3 bg-gradient-to-r from-sky-600 to-indigo-600 text-white rounded-xl py-4 sm:py-3 text-base sm:text-lg font-semibold shadow-md">
+                  <button type="submit" disabled={loading || privateMacWarning || connectFormDisabled} className="flex-1 inline-flex items-center justify-center gap-3 bg-gradient-to-r from-sky-600 to-indigo-600 text-white rounded-xl py-4 sm:py-3 text-base sm:text-lg font-semibold shadow-md disabled:cursor-not-allowed disabled:opacity-50">
                     {loading ? (<svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.928l3-2.647z"></path></svg>) : (<><span>কানেক্ট করুন</span><ArrowRight className="w-4 h-4" /></>) }
                   </button>
 
-                  <button type="button" onClick={handleReload} disabled={reloading} className="w-full sm:inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-slate-200 text-sm justify-center sm:w-auto">
-                    <RefreshCw className={`w-5 h-5 ${reloading ? 'animate-spin' : ''}`} />
-                    <span>Reload</span>
-                  </button>
                 </div>
 
                 <div className="sm:col-span-12 flex items-center gap-3 text-sm text-slate-600 mt-1">
@@ -368,6 +647,8 @@ export function VoucherLoginForm() {
                 </div>
               </div>
             </form>
+              </>
+            )}
           </div>
         </div>
       </div>

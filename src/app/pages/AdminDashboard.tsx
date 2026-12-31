@@ -9,6 +9,8 @@ import { ApprovePaymentModal } from '../components/ApprovePaymentModal';
 import { toast } from 'sonner';
 import { subscribeToRealtimeEvents, notifyDataChanged } from '../utils/events';
 import { formatBanglaDateTime } from '../utils/date';
+import { getValidityInfo } from '../utils/validity';
+import { getUsageEstimate } from '../utils/usage';
 
 interface Transaction {
   id: string;
@@ -25,6 +27,7 @@ interface Transaction {
   voucherPassword?: string;
   wifiPassword?: string;
   approvedAt?: string;
+  packageDuration?: number;
   [key: string]: unknown;
 }
 
@@ -41,13 +44,20 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(false);
   const [approving, setApproving] = useState(false);
   const [filter, setFilter] = useState<'all' | 'pending' | 'completed' | 'failed'>('all');
-  const [activeSection, setActiveSection] = useState<'payments' | 'vouchers' | 'users' | 'announcements'>('payments');
+  const [activeSection, setActiveSection] = useState<'payments' | 'vouchers' | 'users' | 'announcements' | 'wallet'>('payments');
+  const [walletRequests, setWalletRequests] = useState<any[]>([]);
+  const [walletTransactions, setWalletTransactions] = useState<any[]>([]);
+  const [, setValidityTick] = useState(0);
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [showApproveModal, setShowApproveModal] = useState(false);
+  const [search, setSearch] = useState('');
+  const [totalTransactions, setTotalTransactions] = useState(0);
+  const [totalCompleted, setTotalCompleted] = useState(0);
+  const [totalAmount, setTotalAmount] = useState(0);
   
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const itemsPerPage = 50;
 
   useEffect(() => {
     // Strictly require active admin session - redirect to login page if missing
@@ -74,6 +84,11 @@ export default function AdminDashboard() {
       clearInterval(interval);
     };
   }, [navigate]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setValidityTick((tick) => tick + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const loadUsers = async () => {
     try {
@@ -140,14 +155,37 @@ export default function AdminDashboard() {
     if (activeSection === 'users') {
       loadUsers();
     }
+    if (activeSection === 'wallet') {
+      void Promise.all([
+        api.getAdminWalletRequests(),
+        api.getAdminWalletTransactions(),
+      ]).then(([requests, transactions]) => {
+        setWalletRequests(requests.items);
+        setWalletTransactions(transactions.items);
+      }).catch((error) => toast.error(error instanceof Error ? error.message : 'Wallet load failed'));
+    }
   }, [activeSection]);
+
+  useEffect(() => {
+    if (activeSection === 'payments') {
+      void loadTransactions(false);
+    }
+  }, [currentPage, filter, search, activeSection]);
 
   const loadTransactions = async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
-      const data = await api.getPayments();
+      const data = await api.getPayments({
+        page: currentPage,
+        pageSize: itemsPerPage,
+        status: filter,
+        search,
+      });
       if (Array.isArray(data.payments)) {
         setTransactions(data.payments);
+        setTotalTransactions(data.total);
+        setTotalCompleted(data.totalCompleted);
+        setTotalAmount(data.totalAmount);
       }
     } catch (_error) {
       if (showLoading) {
@@ -188,6 +226,7 @@ export default function AdminDashboard() {
 
   const handleLogout = () => {
     localStorage.removeItem('adminToken');
+    localStorage.removeItem('refreshToken');
     localStorage.removeItem('adminPhone');
     localStorage.removeItem('userToken');
     localStorage.removeItem('currentUser');
@@ -198,6 +237,7 @@ export default function AdminDashboard() {
     { id: 'payments' as const, label: 'Payments' },
     { id: 'vouchers' as const, label: 'Vouchers' },
     { id: 'users' as const, label: 'Users' },
+    { id: 'wallet' as const, label: 'Wallet' },
     { id: 'announcements' as const, label: 'ঘোষণা (Notice)' },
   ];
 
@@ -206,11 +246,8 @@ export default function AdminDashboard() {
     return txn.status === filter;
   });
 
-  // Pagination Logic
-  const indexOfLastItem = currentPage * itemsPerPage;
-  const indexOfFirstItem = indexOfLastItem - itemsPerPage;
-  const currentItems = filteredTransactions.slice(indexOfFirstItem, indexOfLastItem);
-  const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage);
+  const currentItems = transactions;
+  const totalPages = Math.ceil(totalTransactions / itemsPerPage);
 
   const handlePageChange = (pageNumber: number) => {
     setCurrentPage(pageNumber);
@@ -218,13 +255,11 @@ export default function AdminDashboard() {
   };
 
   const stats = {
-    total: transactions.length,
+    total: totalTransactions,
     pending: transactions.filter((t) => t.status === 'pending').length,
-    completed: transactions.filter((t) => t.status === 'completed').length,
+    completed: totalCompleted,
     failed: transactions.filter((t) => t.status === 'failed').length,
-    totalAmount: transactions
-      .filter((t) => t.status === 'completed')
-      .reduce((sum, t) => sum + t.amount, 0),
+    totalAmount,
   };
 
   return (
@@ -347,6 +382,43 @@ export default function AdminDashboard() {
 
         {activeSection === 'vouchers' && <VoucherManagement />}
         {activeSection === 'announcements' && <AnnouncementManagement />}
+        {activeSection === 'wallet' && (
+          <div className="space-y-6">
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-lg font-bold text-slate-900">Add-money requests</h2>
+              <div className="mt-4 space-y-3">
+                {walletRequests.map((request) => (
+                  <div key={request.id} className="flex flex-col gap-3 rounded-lg border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="font-bold">{request.user?.name} • ৳{request.amount}</p>
+                      <p className="text-xs text-slate-500">{request.paymentMethod} • {request.senderNumber} • {request.transactionId}</p>
+                      <p className="mt-1 text-xs font-bold">{request.status}</p>
+                    </div>
+                    {request.status === 'PENDING' && (
+                      <div className="flex gap-2">
+                        <button onClick={async () => { await api.approveWalletRequest(request.id); toast.success('Wallet approved'); notifyDataChanged('payments'); setActiveSection('wallet'); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Approve</button>
+                        <button onClick={async () => { await api.rejectWalletRequest(request.id); toast.success('Wallet request rejected'); setActiveSection('wallet'); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Reject</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {walletRequests.length === 0 && <p className="text-sm text-slate-500">কোনো wallet request নেই</p>}
+              </div>
+            </section>
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-lg font-bold text-slate-900">All balance transactions</h2>
+              <div className="mt-4 space-y-2">
+                {walletTransactions.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                    <div><p className="font-bold">{item.user?.name ?? item.userId}</p><p className="text-xs text-slate-500">{item.description}</p></div>
+                    <div className="text-right"><p className={item.type === 'CREDIT' ? 'font-bold text-emerald-700' : 'font-bold text-red-700'}>{item.type === 'CREDIT' ? '+' : '-'}৳{item.amount}</p><p className="text-xs text-slate-500">Balance: ৳{item.balanceAfter}</p></div>
+                  </div>
+                ))}
+                {walletTransactions.length === 0 && <p className="text-sm text-slate-500">কোনো transaction নেই</p>}
+              </div>
+            </section>
+          </div>
+        )}
 
         {activeSection === 'users' && (
           <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -360,7 +432,7 @@ export default function AdminDashboard() {
                     <p className="font-medium text-slate-900">{user.name}</p>
                     <p className="text-sm text-slate-500">{user.phone}</p>
                     <p className="mt-1 text-sm text-slate-600">
-                      Payments: {user._count?.payments ?? 0} | Vouchers: {user._count?.assignedVouchers ?? 0}
+                      Balance: ৳{user.walletBalance ?? 0} | Payments: {user._count?.payments ?? 0} | Vouchers: {user._count?.assignedVouchers ?? 0}
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -428,6 +500,18 @@ export default function AdminDashboard() {
               ),
             )}
           </div>
+        </div>
+
+        <div className="mb-6">
+          <input
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setCurrentPage(1);
+            }}
+            placeholder="নাম, ফোন বা ট্রানজাকশন আইডি দিয়ে খুঁজুন"
+            className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100"
+          />
         </div>
 
         <h2 className="text-2xl font-bold text-gray-900 mb-6">Payment Requests</h2>
@@ -555,15 +639,37 @@ export default function AdminDashboard() {
                         </div>
                         <div className="bg-white rounded-lg px-3 py-2 border border-green-100">
                           <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Password</p>
-                          <p className="text-sm font-mono font-bold text-gray-900">{transaction.voucherPassword}</p>
+                          <p className="text-sm font-mono font-bold text-gray-900">••••••••</p>
                         </div>
                       </div>
                       {transaction.approvedAt && (
                         <div className="mt-2 flex items-center gap-2 text-xs text-green-700 bg-green-100 rounded-lg px-3 py-1.5 border border-green-200">
                           <Clock className="w-3.5 h-3.5" />
-                          <span className="font-semibold">অনুমোদনের সময়: {formatBanglaDateTime(transaction.approvedAt, '—')}</span>
+                          <span className="font-semibold">কানেক্ট শুরু: {formatBanglaDateTime(transaction.approvedAt, '—')}</span>
                         </div>
                       )}
+                      {(() => {
+                        const validity = getValidityInfo(transaction.approvedAt, transaction.packageName, transaction.packageDuration);
+                        return (
+                          <div className={`mt-2 rounded-lg px-3 py-2 text-xs ${validity.expired ? 'bg-red-100 text-red-700' : validity.warning ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                            <span className="font-bold">{validity.expired ? 'Expired' : validity.label}</span>
+                            <span className="ml-2">মেয়াদ শেষ: {validity.exactLabel}</span>
+                          </div>
+                        );
+                      })()}
+                      {(() => {
+                        const usage = getUsageEstimate(transaction.approvedAt, transaction.packageDuration);
+                        return (
+                          <div className="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                            {usage ? (
+                              <>
+                                <div>Online সময় (আনুমানিক): {usage.elapsedLabel}</div>
+                                <div>ডাটা ব্যবহার: ≈{usage.approximateGigabytes} GB (আনুমানিক)</div>
+                              </>
+                            ) : 'Connect করলে আনুমানিক online সময় ও data এখানে দেখাবে'}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 

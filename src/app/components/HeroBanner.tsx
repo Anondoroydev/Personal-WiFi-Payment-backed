@@ -115,7 +115,7 @@ export function HeroBanner({ onGetStarted }: HeroBannerProps) {
           </div>
           <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-xl p-3 md:p-4 flex items-start gap-3">
             <CheckCircle2 className="w-6 h-6 md:w-7 md:h-7 text-green-400 flex-shrink-0 mt-0.5" />
-            <p className="text-sm md:text-base text-white font-medium">bKash ও Nagad - সহজ পেমেন্ট</p>
+            <p className="text-sm md:text-base text-white font-medium">bKash - সহজ পেমেন্ট</p>
           </div>
           <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-xl p-3 md:p-4 flex items-start gap-3">
             <CheckCircle2 className="w-6 h-6 md:w-7 md:h-7 text-green-400 flex-shrink-0 mt-0.5" />

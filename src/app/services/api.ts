@@ -77,13 +77,34 @@ async function request<T>(
     if (token) headers.Authorization = `Bearer ${token}`;
   }
 
+  if (role !== "none" && !headers.Authorization) {
+    const refreshResponse = await fetch(buildUrl("/auth/refresh"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        refreshToken: localStorage.getItem("refreshToken") || undefined,
+      }),
+    }).catch(() => null);
+    if (refreshResponse?.ok) {
+      const refreshBody = await refreshResponse.json().catch(() => null) as
+        (ApiResponse<{ user: User; token: string; refreshToken: string }> & { message?: string }) | null;
+      if (refreshBody?.success) {
+        localStorage.setItem(role === "admin" ? "adminToken" : "userToken", refreshBody.data.token);
+        localStorage.setItem("refreshToken", refreshBody.data.refreshToken);
+        headers.Authorization = `Bearer ${refreshBody.data.token}`;
+      }
+    }
+  }
+
+  const url = buildUrl(path);
   let response: Response;
   try {
-    const url = buildUrl(path);
     response = await fetch(url, {
       cache: "no-store",
       ...options,
       headers,
+      credentials: "include",
     });
   } catch (err: any) {
     if (err?.name === "TypeError" || err?.message?.includes("fetch")) {
@@ -94,7 +115,30 @@ async function request<T>(
 
   // Handle 401 — don't clear tokens here, let each page handle auth failures
   if (response.status === 401) {
-    throw new ApiError("Unauthorized", response.status);
+    const refreshToken = localStorage.getItem("refreshToken");
+    if (role !== "none" && refreshToken) {
+      try {
+        const refreshUrl = buildUrl("/auth/refresh");
+        const refreshResponse = await fetch(refreshUrl, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken }),
+        });
+        const refreshBody = await refreshResponse.json().catch(() => null) as (ApiResponse<{ user: User; token: string; refreshToken: string }> & { message?: string }) | null;
+        if (refreshResponse.ok && refreshBody?.success) {
+          localStorage.setItem(role === "admin" ? "adminToken" : "userToken", refreshBody.data.token);
+          localStorage.setItem("refreshToken", refreshBody.data.refreshToken);
+          headers.Authorization = `Bearer ${refreshBody.data.token}`;
+          response = await fetch(url, { cache: "no-store", ...options, headers, credentials: "include" });
+        }
+      } catch {
+        // Silent refresh failed; fall through to auth error.
+      }
+    }
+    if (response.status === 401) {
+      throw new ApiError("Unauthorized", response.status);
+    }
   }
 
   // Safely parse JSON — avoids "Unexpected end of JSON input" on empty/HTML responses
@@ -217,6 +261,7 @@ export function toFrontendPayment(payment: Payment) {
   return {
     id: payment.id,
     packageName: payment.package?.name ?? "",
+    packageDuration: payment.package?.duration,
     amount: payment.amount,
     name: payment.user?.name || fallbackName,
     macAddress: "",
@@ -232,6 +277,7 @@ export function toFrontendPayment(payment: Payment) {
     userId: payment.userId,
     voucherUsername: payment.voucher?.username,
     voucherPassword: payment.voucher?.password,
+    voucherId: payment.voucher?.id,
     wifiPassword: payment.voucher?.password,
     approvedAt: payment.voucher?.usedAt ?? undefined,
   };
@@ -239,7 +285,7 @@ export function toFrontendPayment(payment: Payment) {
 
 export const api = {
   async register(name: string, phone: string, password: string, email?: string) {
-    const data = await request<{ user: User; token: string }>(
+    const data = await request<{ user: User; token: string; refreshToken: string }>(
       "/auth/register",
       {
         method: "POST",
@@ -247,11 +293,11 @@ export const api = {
       },
       "none",
     );
-    return { success: true as const, user: data.user, token: data.token };
+    return { success: true as const, user: data.user, token: data.token, refreshToken: data.refreshToken };
   },
 
   async userLogin(phone: string, password: string) {
-    const data = await request<{ user: User; token: string }>(
+    const data = await request<{ user: User; token: string; refreshToken: string }>(
       "/auth/login",
       {
         method: "POST",
@@ -269,11 +315,12 @@ export const api = {
         role: data.user.role,
       },
       token: data.token,
+      refreshToken: data.refreshToken,
     };
   },
 
   async adminLogin(phone: string, password: string) {
-    const data = await request<{ user: User; token: string }>(
+    const data = await request<{ user: User; token: string; refreshToken: string }>(
       "/admin/login",
       {
         method: "POST",
@@ -281,7 +328,7 @@ export const api = {
       },
       "none",
     );
-    return { success: true as const, token: data.token, user: data.user };
+    return { success: true as const, token: data.token, refreshToken: data.refreshToken, user: data.user };
   },
 
   async me() {
@@ -295,13 +342,17 @@ export const api = {
 
   async logout() {
     await request("/auth/logout", { method: "POST" }, "none");
+    localStorage.removeItem("refreshToken");
     return { success: true as const };
   },
 
   async refreshToken() {
-    const data = await request<{ user: User; token: string }>("/auth/refresh", { method: "POST" });
+    const data = await request<{ user: User; token: string; refreshToken: string }>("/auth/refresh", { method: "POST" }, "none");
     if (data.token) {
       localStorage.setItem("userToken", data.token);
+    }
+    if (data.refreshToken) {
+      localStorage.setItem("refreshToken", data.refreshToken);
     }
     if (data.user) {
       localStorage.setItem("currentUser", JSON.stringify({
@@ -317,6 +368,63 @@ export const api = {
 
   async getPackages() {
     return request<Package[]>("/packages", {}, "none");
+  },
+
+  async getWalletBalance() {
+    return request<{ balance: number }>("/wallet/balance");
+  },
+
+  async addWalletMoney(input: {
+    amount: number;
+    name: string;
+    senderNumber: string;
+    transactionId: string;
+    paymentMethod: "bKash" | "Nagad" | "Rocket";
+    macAddress?: string;
+  }) {
+    return request<unknown>("/wallet/add", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async getWalletRequests() {
+    return request<any[]>("/wallet/requests");
+  },
+
+  async getWalletTransactions() {
+    return request<any[]>("/wallet/transactions");
+  },
+
+  async purchasePackage(packageId: string) {
+    return request<{ payment: Payment; balance: number }>("/payments/purchase", {
+      method: "POST",
+      body: JSON.stringify({ packageId }),
+    });
+  },
+
+  async getAdminWalletRequests(page = 1, pageSize = 50) {
+    return request<{ items: any[]; total: number; page: number; pageSize: number; totalPages: number }>(
+      `/admin/wallet/requests?page=${page}&pageSize=${pageSize}`,
+      {},
+      "admin",
+    );
+  },
+
+  async approveWalletRequest(id: string) {
+    return request<unknown>(`/admin/wallet/requests/${id}/approve`, { method: "PATCH" }, "admin");
+  },
+
+  async rejectWalletRequest(id: string) {
+    return request<unknown>(`/admin/wallet/requests/${id}/reject`, { method: "PATCH" }, "admin");
+  },
+
+  async getAdminWalletTransactions(page = 1, pageSize = 50) {
+    return request<{ items: any[]; total: number; page: number; pageSize: number; totalPages: number }>(
+      `/admin/wallet/transactions?page=${page}&pageSize=${pageSize}`,
+      {},
+      "admin",
+    );
   },
 
   async createPayment(input: {
@@ -346,9 +454,41 @@ export const api = {
     };
   },
 
-  async getPayments() {
-    const payments = await request<Payment[]>("/admin/payments", {}, "admin");
-    return { payments: payments.map(toFrontendPayment) };
+  async activateVoucher(voucherId: string) {
+    return request<{ id: string; usedAt: string | null }>("/vouchers/activate", {
+      method: "POST",
+      body: JSON.stringify({ voucherId }),
+    });
+  },
+
+  async getPayments(options?: { page?: number; pageSize?: number; status?: string; search?: string }) {
+    const params = new URLSearchParams();
+    if (options?.page) params.set("page", String(options.page));
+    if (options?.pageSize) params.set("pageSize", String(options.pageSize));
+    if (options?.status && options.status !== "all") params.set("status", options.status);
+    if (options?.search) params.set("search", options.search);
+    const query = params.toString() ? `?${params.toString()}` : "";
+    const response = await request<Payment[] | {
+      items: Payment[];
+      total: number;
+      page: number;
+      pageSize: number;
+      totalPages: number;
+      totalCompleted: number;
+      totalAmount: number;
+    }>(`/admin/payments${query}`, {}, "admin");
+    if (Array.isArray(response)) {
+      return { payments: response.map(toFrontendPayment), total: response.length, page: 1, pageSize: response.length || 50, totalPages: 1, totalCompleted: 0, totalAmount: 0 };
+    }
+    return {
+      payments: response.items.map(toFrontendPayment),
+      total: response.total,
+      page: response.page,
+      pageSize: response.pageSize,
+      totalPages: response.totalPages,
+      totalCompleted: response.totalCompleted,
+      totalAmount: response.totalAmount,
+    };
   },
 
   async approvePayment(id: string) {
@@ -516,7 +656,7 @@ export const api = {
     throw new Error("Invalid status");
   },
   async userSignup(name: string, phoneNumber: string, password: string) {
-    const data = await request<{ user: User; token: string }>(
+    const data = await request<{ user: User; token: string; refreshToken: string }>(
       "/auth/register",
       {
         method: "POST",
@@ -532,6 +672,7 @@ export const api = {
         phoneNumber: data.user.phone,
       },
       token: data.token,
+      refreshToken: data.refreshToken,
     };
   },
   async requestPasswordReset(phone: string) {
