@@ -164,8 +164,8 @@ export default function UserProfile() {
       return;
     }
     const trx = addTrx.trim().toUpperCase();
-    if (!/^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{8,20}$/.test(trx) && !/^DEMO[A-Z0-9-]{5,30}$/.test(trx)) {
-      alert('সঠিক TrxID দিন');
+    if (!/^[A-Z0-9][A-Z0-9-]{5,29}$/.test(trx)) {
+      alert('৬–৩০ অক্ষরের সঠিক TrxID দিন');
       return;
     }
     try {

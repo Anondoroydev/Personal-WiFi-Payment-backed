@@ -43,8 +43,8 @@ export default function AddBalance() {
     if (!Number.isInteger(numericAmount) || numericAmount <= 0) next.amount = 'সঠিক Amount দিন';
     if (!/^01[3-9]\d{8}$/.test(senderNumber)) next.sender = 'সঠিক sender number দিন';
     const trx = trxId.trim().toUpperCase();
-    if (!/^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{8,20}$/.test(trx) && !/^DEMO[A-Z0-9-]{5,30}$/.test(trx)) {
-      next.trx = 'TrxID format সঠিক নয়';
+    if (!/^[A-Z0-9][A-Z0-9-]{5,29}$/.test(trx)) {
+      next.trx = '৬–৩০ অক্ষরের সঠিক TrxID দিন (ইংরেজি অক্ষর, সংখ্যা বা -)';
     }
     setErrors(next);
     if (Object.keys(next).length > 0) return;
