@@ -149,7 +149,7 @@ export function VoucherLoginForm({ walletBalance, onVoucherStatusChange }: Vouch
           !!deviceMac && sessionStorage.getItem(ACTIVE_VOUCHER_MAC_KEY) === deviceMac;
         const [initialSession, data] = await Promise.all([
           api.getMyVoucherSession(deviceMac, device.deviceName, shouldHeartbeat),
-          api.getUserPayments(),
+          api.getUserPayments(undefined, { limit: 5 }),
         ]);
         let session = initialSession;
         const currentUrl = new URL(window.location.href);
@@ -342,7 +342,7 @@ export function VoucherLoginForm({ walletBalance, onVoucherStatusChange }: Vouch
           device.deviceName,
           !!device.mac && sessionStorage.getItem(ACTIVE_VOUCHER_MAC_KEY) === device.mac,
         ),
-        api.getUserPayments(),
+        api.getUserPayments(undefined, { limit: 5 }),
       ]);
       setVoucherSession(session);
       onVoucherStatusChange?.(session);

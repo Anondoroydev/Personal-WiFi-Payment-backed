@@ -107,7 +107,7 @@ export default function UserProfile() {
         });
       const [freshUser, paymentData, walletBalanceData, walletTx, walletReq, session] = await Promise.all([
         api.me().catch(() => null),
-        api.getUserPayments(userId).then((value) => ({ value })).catch((error) => ({ error })),
+        api.getUserPayments(userId, { limit: 5 }).then((value) => ({ value })).catch((error) => ({ error })),
         api.getWalletBalance().then((value) => ({ value })).catch((error) => ({ error })),
         api.getWalletTransactions().catch(() => []),
         api.getWalletRequests().catch(() => []),

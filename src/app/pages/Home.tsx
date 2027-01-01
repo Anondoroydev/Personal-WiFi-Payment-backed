@@ -301,7 +301,7 @@ export default function Home() {
       let filteredPayments = [];
 
       if (userStr && localStorage.getItem("userToken")) {
-        const data = await api.getUserPayments();
+        const data = await api.getUserPayments(undefined, { limit: 5 });
         filteredPayments = data.payments || [];
       } else {
         // Not logged in, don't fetch transactions

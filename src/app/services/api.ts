@@ -528,8 +528,11 @@ export const api = {
     return { success: true as const, payment: toFrontendPayment(res) };
   },
 
-  async getUserPayments(_userId?: string) {
-    const payments = await request<Payment[]>("/payments/my");
+  async getUserPayments(_userId?: string, options?: { limit?: number }) {
+    const params = new URLSearchParams();
+    if (options?.limit) params.set("limit", String(options.limit));
+    const query = params.toString() ? `?${params.toString()}` : "";
+    const payments = await request<Payment[]>(`/payments/my${query}`);
     return {
       payments: payments.map(toFrontendPayment),
     };
