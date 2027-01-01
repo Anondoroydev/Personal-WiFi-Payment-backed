@@ -6,28 +6,39 @@ export interface ValidityInfo {
   exactLabel: string;
 }
 
+function getDurationHours(packageName: string | null | undefined, duration: number | undefined) {
+  const name = (packageName ?? "").toLowerCase();
+  if (name.includes("টিভি") || name.includes("tv") || name.includes("মাসিক") || name.includes("monthly") || name.includes("30 day")) return 720;
+  if (name.includes("সাপ্তাহিক") || name.includes("weekly") || name.includes("7 day")) return 168;
+  if (name.includes("ডেইলি") || name.includes("daily") || name.includes("1 day")) return 12;
+
+  if (duration === 30 || duration === 720) return 720;
+  if (duration === 7 || duration === 168) return 168;
+  if (duration === 1) return 12;
+  return duration;
+}
+
 export function getValidityInfo(
   usedAt: string | null | undefined,
   packageName: string | null | undefined,
-  durationHours?: number,
+  duration?: number,
+  serverExpiresAt?: string | null,
 ): ValidityInfo {
-  if (!usedAt) {
+  const parsedServerExpiry = serverExpiresAt ? new Date(serverExpiresAt) : null;
+  const hasServerExpiry = !!parsedServerExpiry && Number.isFinite(parsedServerExpiry.getTime());
+  if (!usedAt && !hasServerExpiry) {
     return { expiry: null, expired: false, warning: false, label: 'Pending', exactLabel: 'ভাউচার সক্রিয় হওয়া বাকি' };
   }
 
-  const normalizedName = packageName ?? '';
-  let hours = durationHours;
-  if (!hours) {
-    if (normalizedName.includes('ডেইলি') || normalizedName.includes('daily') || normalizedName.includes('1 day')) hours = 12;
-    else if (normalizedName.includes('টিভি') || normalizedName.includes('মাসিক') || normalizedName.includes('30 day')) hours = 720;
-    else if (normalizedName.includes('সাপ্তাহিক') || normalizedName.includes('weekly') || normalizedName.includes('7 day')) hours = 168;
-  }
-
-  if (!hours) {
+  const hours = getDurationHours(packageName, duration);
+  const expiry = hasServerExpiry
+    ? parsedServerExpiry
+    : hours && usedAt
+      ? new Date(new Date(usedAt).getTime() + hours * 60 * 60 * 1000)
+      : null;
+  if (!expiry) {
     return { expiry: null, expired: false, warning: false, label: 'Unknown', exactLabel: 'মেয়াদ নির্ধারিত নয়' };
   }
-
-  const expiry = new Date(new Date(usedAt).getTime() + hours * 60 * 60 * 1000);
   const remaining = expiry.getTime() - Date.now();
   const expired = remaining <= 0;
   const warning = !expired && remaining <= 24 * 60 * 60 * 1000;

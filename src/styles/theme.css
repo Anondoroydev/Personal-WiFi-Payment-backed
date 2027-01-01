@@ -85,6 +85,14 @@
   body {
     background-color: var(--background);
     color: var(--foreground);
+    overflow-x: hidden;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    min-width: 0;
   }
 
   .bg-gradient-to-br,
@@ -218,6 +226,42 @@
   body .text-gray-500 {
     opacity: 1;
   }
+
+.notice-ticker-track {
+  display: flex;
+  width: max-content;
+  animation: notice-ticker-scroll var(--notice-ticker-duration) linear infinite;
+  will-change: transform;
+}
+
+.notice-ticker-item {
+  flex: 0 0 max-content;
+  min-width: 100vw;
+  padding-right: 4rem;
+  white-space: nowrap;
+}
+
+.notice-ticker-track:hover,
+.notice-ticker-track:focus-within {
+  animation-play-state: paused;
+}
+
+@keyframes notice-ticker-scroll {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notice-ticker-track {
+    animation: none;
+    transform: none;
+  }
+
+  .notice-ticker-item:nth-child(2) {
+    display: none;
+  }
+}
 
   @media (prefers-color-scheme: dark) {
     body {

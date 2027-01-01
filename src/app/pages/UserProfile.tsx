@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { User, LogOut, Wifi, ArrowLeft, Phone, CreditCard, Clock, Key, Copy, Check } from 'lucide-react';
-import { api } from '../services/api';
+import { api, MyVoucherSession } from '../services/api';
 import { Transaction } from './Home';
 import { copyToClipboard } from '../utils/clipboard';
 
 import { subscribeToRealtimeEvents, notifyDataChanged } from '../utils/events';
 import { formatBanglaDateTime } from '../utils/date';
-import { getValidityInfo } from '../utils/validity';
-import { getUsageEstimate } from '../utils/usage';
+import { ACTIVE_VOUCHER_MAC_KEY, getDeviceMacStatus } from '../utils/deviceMac';
+import { VoucherCountdown } from '../components/VoucherCountdown';
+import { toast } from 'sonner';
 
 export default function UserProfile() {
   const navigate = useNavigate();
@@ -17,17 +18,19 @@ export default function UserProfile() {
   const [loading, setLoading] = useState(true);
   const [isInitialLoad, setIsInitialLoad] = useState(true);
   const [copiedField, setCopiedField] = useState<{ id: string, type: 'user' | 'pass' } | null>(null);
-  const [, setValidityTick] = useState(0);
-  const [walletBalance, setWalletBalance] = useState(0);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletBalanceError, setWalletBalanceError] = useState('');
+  const [profileDataError, setProfileDataError] = useState('');
   const [walletTransactions, setWalletTransactions] = useState<any[]>([]);
   const [walletRequests, setWalletRequests] = useState<any[]>([]);
+  const [voucherSession, setVoucherSession] = useState<MyVoucherSession | null>(null);
+  const [voucherSessionError, setVoucherSessionError] = useState('');
   const [showAddMoney, setShowAddMoney] = useState(false);
   const [addAmount, setAddAmount] = useState('');
   const [addMethod, setAddMethod] = useState<'bKash' | 'Nagad' | 'Rocket'>('bKash');
   const [addPhone, setAddPhone] = useState('');
   const [addTrx, setAddTrx] = useState('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const [addMacAddress, setAddMacAddress] = useState('');
 
   useEffect(() => {
     let unsubscribe: () => void;
@@ -60,7 +63,7 @@ export default function UserProfile() {
     // Silent polling for cross-device real-time sync
     const interval = setInterval(() => {
       loadUserTransactions(user.id, true);
-    }, 10000);
+    }, 30000);
 
     handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -83,23 +86,32 @@ export default function UserProfile() {
     };
   }, [navigate]);
 
-  useEffect(() => {
-    const interval = window.setInterval(() => setValidityTick((tick) => tick + 1), 1000);
-    return () => window.clearInterval(interval);
-  }, []);
-
   const loadUserTransactions = async (userId: string, silent: boolean = false) => {
     try {
       if (!silent && isInitialLoad) {
         setLoading(true);
       }
 
-      const [freshUser, paymentData, walletBalanceData, walletTx, walletReq] = await Promise.all([
+      const device = getDeviceMacStatus();
+      const shouldHeartbeat =
+        !!device.mac && sessionStorage.getItem(ACTIVE_VOUCHER_MAC_KEY) === device.mac;
+      const sessionRequest = api.getMyVoucherSession(device.mac, device.deviceName, shouldHeartbeat)
+        .then((session) => {
+          setVoucherSessionError('');
+          return session;
+        })
+        .catch((error) => {
+          setVoucherSession(null);
+          setVoucherSessionError(error instanceof Error ? error.message : 'Voucher session লোড করা যায়নি।');
+          return null;
+        });
+      const [freshUser, paymentData, walletBalanceData, walletTx, walletReq, session] = await Promise.all([
         api.me().catch(() => null),
-        api.getUserPayments(userId),
-        api.getWalletBalance().catch(() => ({ balance: 0 })),
+        api.getUserPayments(userId).then((value) => ({ value })).catch((error) => ({ error })),
+        api.getWalletBalance().then((value) => ({ value })).catch((error) => ({ error })),
         api.getWalletTransactions().catch(() => []),
         api.getWalletRequests().catch(() => []),
+        sessionRequest,
       ]);
 
       if (freshUser) {
@@ -111,11 +123,23 @@ export default function UserProfile() {
         localStorage.setItem('currentUser', JSON.stringify(nextUser));
       }
 
-      setTransactions(paymentData.payments || []);
-      setWalletBalance(walletBalanceData.balance);
+      if ('value' in paymentData) {
+        setTransactions(paymentData.value.payments || []);
+        setProfileDataError('');
+      } else {
+        setProfileDataError(`লেনদেনের তথ্য লোড করা যায়নি: ${paymentData.error instanceof Error ? paymentData.error.message : 'আবার চেষ্টা করুন'}`);
+      }
+      if ('value' in walletBalanceData) {
+        setWalletBalance(walletBalanceData.value.balance);
+        setWalletBalanceError('');
+      } else {
+        setWalletBalanceError(`Wallet balance লোড করা যায়নি: ${walletBalanceData.error instanceof Error ? walletBalanceData.error.message : 'আবার চেষ্টা করুন'}`);
+      }
       setWalletTransactions(walletTx);
       setWalletRequests(walletReq);
-    } catch (_error) {
+      setVoucherSession(session);
+    } catch (error) {
+      setProfileDataError(`Profile তথ্য লোড করা যায়নি: ${error instanceof Error ? error.message : 'আবার চেষ্টা করুন'}`);
     } finally {
       if (!silent && isInitialLoad) {
         setLoading(false);
@@ -125,9 +149,10 @@ export default function UserProfile() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('userToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('currentUser');
+    sessionStorage.removeItem(ACTIVE_VOUCHER_MAC_KEY);
+    void api.logout().catch(() => {
+      toast.error('সার্ভার থেকে logout নিশ্চিত করা যায়নি। আবার লগইন করলে সেশন যাচাই হবে।');
+    });
     navigate('/');
   };
 
@@ -170,6 +195,10 @@ export default function UserProfile() {
       alert('সঠিক sender number দিন');
       return;
     }
+    if (addMacAddress && !/^(?:[0-9A-Fa-f]{12}|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})$/.test(addMacAddress.trim())) {
+      alert('সঠিক MAC address দিন, অথবা MAC ফাঁকা রাখুন');
+      return;
+    }
     const trx = addTrx.trim().toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9-]{5,29}$/.test(trx)) {
       alert('৬–৩০ অক্ষরের সঠিক TrxID দিন');
@@ -182,12 +211,14 @@ export default function UserProfile() {
         senderNumber: addPhone,
         transactionId: trx,
         paymentMethod: addMethod,
+        macAddress: addMacAddress.trim() || undefined,
       });
       notifyDataChanged('wallet');
       setShowAddMoney(false);
       setAddAmount('');
       setAddPhone('');
       setAddTrx('');
+      setAddMacAddress('');
       await loadUserTransactions(currentUser.id, false);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Request failed');
@@ -198,21 +229,13 @@ export default function UserProfile() {
     return null;
   }
 
-  const indexOfLastItem = currentPage * itemsPerPage;
-  const indexOfFirstItem = indexOfLastItem - itemsPerPage;
-  const currentItems = transactions.slice(indexOfFirstItem, indexOfLastItem);
-
-  const totalPages = Math.ceil(transactions.length / itemsPerPage);
-
-  const handlePageChange = (pageNumber: number) => {
-    setCurrentPage(pageNumber);
-  };
+  const recentTransactions = transactions.slice(0, 5);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-pink-50 via-white to-purple-50">
       {/* Header */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+        <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-6">
           <div className="flex flex-row items-center justify-between gap-2 sm:gap-4 w-full">
             <div className="flex items-center gap-2 sm:gap-3">
               <button
@@ -244,7 +267,7 @@ export default function UserProfile() {
 
       {showAddMoney && (
         <div className="fixed inset-0 z-[100] overflow-y-auto bg-slate-950/70 p-3 sm:p-6">
-          <div className="mx-auto max-w-5xl">
+          <div className="w-full">
             <button type="button" onClick={() => setShowAddMoney(false)} className="mb-5 flex items-center gap-2 font-medium text-white">
               <ArrowLeft className="h-5 w-5" /> ফিরে যান
             </button>
@@ -273,8 +296,8 @@ export default function UserProfile() {
                 <section className={`rounded-xl p-5 text-white shadow-lg ${
                   addMethod === 'bKash' ? 'bg-gradient-to-br from-pink-600 to-pink-500' : addMethod === 'Nagad' ? 'bg-gradient-to-br from-orange-600 to-orange-500' : 'bg-gradient-to-br from-purple-600 to-purple-500'
                 }`}>
-                  <p className="text-sm opacity-90">টাকা Add করুন</p>
-                  <h2 className="mt-1 text-2xl font-black">Wallet Balance</h2>
+                  <p className="text-sm opacity-90">Add Balance</p>
+                  <h2 className="mt-1 text-2xl font-black">Wallet-এ টাকা যোগ</h2>
                   <p className="mt-4 border-t border-white/30 pt-4 text-3xl font-black">{addAmount ? `৳${addAmount}` : '৳0'}</p>
                 </section>
                 <section className="rounded-xl border border-pink-100 bg-pink-50/70 p-5">
@@ -297,6 +320,7 @@ export default function UserProfile() {
                 <form onSubmit={submitAddMoney} className="space-y-5 p-5 sm:p-6">
                   <div><label className="mb-2 block text-sm font-semibold text-slate-700">Amount (৳) *</label><input type="number" min="1" value={addAmount} onChange={(event) => setAddAmount(event.target.value)} placeholder="কত টাকা Add করবেন" className="w-full rounded-lg border border-slate-300 px-3 py-3" /></div>
                   <div><label className="mb-2 block text-sm font-semibold text-slate-700">আপনার {addMethod} sender number *</label><div className="relative"><Phone className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" /><input value={addPhone} onChange={(event) => setAddPhone(event.target.value)} inputMode="tel" placeholder="01XXXXXXXXX" className="w-full rounded-lg border border-slate-300 py-3 pl-11 pr-3" /></div></div>
+                  <div><label className="mb-2 block text-sm font-semibold text-slate-700">Device MAC address (ঐচ্ছিক)</label><input value={addMacAddress} onChange={(event) => setAddMacAddress(event.target.value)} placeholder="AA:BB:CC:DD:EE:FF" className="w-full rounded-lg border border-slate-300 px-3 py-3 font-mono uppercase" /></div>
                   <div><label className="mb-2 block text-sm font-semibold text-slate-700">{addMethod} Transaction ID (TrxID) *</label><input value={addTrx} onChange={(event) => setAddTrx(event.target.value)} placeholder="TrxID লিখুন" className="w-full rounded-lg border border-slate-300 px-3 py-3 font-mono uppercase" /><p className="mt-1.5 text-xs text-slate-500">SMS থেকে Transaction ID নোট করে লিখুন</p></div>
                   <div className="flex flex-col gap-3 pt-2 sm:flex-row">
                     <button type="button" onClick={() => setShowAddMoney(false)} className="flex-1 rounded-lg border border-slate-300 px-5 py-3 font-bold text-slate-700">বাতিল করুন</button>
@@ -313,12 +337,13 @@ export default function UserProfile() {
       )}
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
         <section className="mb-6 overflow-hidden rounded-2xl bg-gradient-to-r from-pink-600 via-purple-600 to-indigo-600 text-white shadow-lg">
           <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-7">
             <div>
               <p className="text-sm font-medium text-white/80">Available wallet balance</p>
-              <p className="mt-1 text-4xl font-black tracking-tight">৳{walletBalance}</p>
+              <p className="mt-1 text-4xl font-black tracking-tight">৳{walletBalance ?? '—'}</p>
+              {walletBalanceError && <p role="alert" className="mt-2 text-sm font-semibold text-white">{walletBalanceError}</p>}
               <p className="mt-2 text-xs text-white/75">Package কেনার জন্য ব্যালেন্স ব্যবহার করুন</p>
             </div>
             <button
@@ -330,6 +355,7 @@ export default function UserProfile() {
             </button>
           </div>
         </section>
+        {profileDataError && <p role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-800">{profileDataError}</p>}
 
         {/* User Info Card */}
         <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-5 sm:p-6 mb-6">
@@ -353,33 +379,52 @@ export default function UserProfile() {
               </div>
             </div>
           </div>
+          {voucherSessionError && (
+            <p role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              Voucher session status লোড করা যায়নি: {voucherSessionError}
+            </p>
+          )}
 
           {currentUser.assignedVouchers && currentUser.assignedVouchers.length > 0 && (
             <div className="mt-6 border-t border-gray-200 pt-5">
               <h3 className="text-lg font-semibold text-gray-900 mb-3">আপনার বরাদ্দকৃত Voucher</h3>
               <div className="space-y-3">
                 {currentUser.assignedVouchers.map((voucher: any) => {
-                  const validity = getValidityInfo(voucher.usedAt, voucher.package?.name, voucher.package?.duration);
+                  const voucherConnected =
+                    voucherSession?.voucherId === voucher.id &&
+                    !!voucherSession?.connectedOnThisDevice;
                   return (
                   <div key={voucher.id} className="rounded-md border border-emerald-200 bg-emerald-50/60 p-4">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
+                    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
                         <p className="text-xs uppercase tracking-wide text-emerald-700">Package</p>
-                        <p className="font-semibold text-emerald-900">{voucher.package?.name ?? voucher.packageId}</p>
+                        <p className="break-words font-semibold text-emerald-900">{voucher.package?.name ?? voucher.packageId}</p>
                       </div>
-                      <div className="text-sm text-emerald-800">
+                      <div className="break-all text-sm text-emerald-800">
                         <span className="font-medium">User:</span> {voucher.username}
                       </div>
                     </div>
-                    <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <div className="flex-1 rounded-md bg-white border border-emerald-200 px-3 py-2 text-sm font-mono text-slate-900">
+                    <div className="mt-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1 break-all rounded-md border border-emerald-200 bg-white px-3 py-2 text-sm font-mono text-slate-900">
                         ••••••••
                       </div>
                     </div>
-                    <div className={`mt-3 rounded-lg px-3 py-2 text-sm ${validity.expired ? 'bg-red-100 text-red-700' : validity.warning ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                      <div className="font-bold">{validity.expired ? 'Expired' : validity.label}</div>
-                      <div className="text-xs">Expiry: {validity.exactLabel}</div>
-                    </div>
+                    <VoucherCountdown
+                      packageName={voucher.package?.name ?? voucher.packageId}
+                      expiresAt={voucher.expiresAt}
+                      showCountdown={voucherConnected}
+                      connected={voucherConnected}
+                      cancelled={!!voucher.cancelledAt}
+                      onlineSeconds={voucher.onlineSeconds}
+                      dataUsedBytes={voucher.dataUsedBytes}
+                      className="mx-auto mt-4 max-w-sm"
+                    />
+                    {voucherConnected && voucherSession?.macAddress && (
+                      <p className="mt-2 break-all text-xs font-mono text-slate-600">Device MAC: {voucherSession.macAddress}</p>
+                    )}
+                    {voucherConnected && voucherSession?.deviceName && (
+                      <p className="mt-1 break-words text-xs text-slate-600">Device: {voucherSession.deviceName}</p>
+                    )}
                   </div>
                   );
                 })}
@@ -428,204 +473,189 @@ export default function UserProfile() {
         </div>
 
         {/* Transactions Section */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
-          <div className="p-5 sm:p-6 border-b border-slate-200">
-            <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
-              <CreditCard className="w-5 h-5 text-pink-600" />
+        <section className="mb-6 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 p-5 sm:p-6">
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-slate-900">
+              <CreditCard className="h-5 w-5 text-pink-600" />
               আমার লেনদেনের ইতিহাস
             </h2>
-            <p className="text-sm text-slate-500 mt-1">মোট {transactions.length} টি লেনদেন</p>
+            <p className="mt-1 text-sm text-slate-500">সর্বশেষ {Math.min(transactions.length, 5)}টি লেনদেন</p>
           </div>
 
           {loading ? (
             <div className="p-12 text-center">
-              <div className="inline-block animate-spin rounded-full h-10 w-10 border-b-2 border-pink-600"></div>
+              <div className="inline-block h-10 w-10 animate-spin rounded-full border-b-2 border-pink-600"></div>
               <p className="mt-4 text-gray-600">লেনদেন লোড হচ্ছে...</p>
             </div>
           ) : transactions.length === 0 ? (
-            <div className="p-12 text-center">
-              <Wifi className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">কোনো লেনদেন নেই</h3>
-              <p className="text-gray-600 mb-6">আপনি এখনও কোনো প্যাকেজ কেনেননি</p>
+            <div className="p-10 text-center sm:p-12">
+              <Wifi className="mx-auto mb-4 h-16 w-16 text-gray-300" />
+              <h3 className="mb-2 text-lg font-semibold text-gray-900">কোনো লেনদেন নেই</h3>
+              <p className="mb-6 text-gray-600">আপনি এখনও কোনো প্যাকেজ কেনেননি</p>
               <button
                 onClick={() => navigate('/')}
-                className="bg-emerald-800 text-white px-6 py-3 rounded-md font-semibold hover:bg-emerald-900 transition-colors"
+                className="rounded-lg bg-emerald-800 px-6 py-3 font-semibold text-white transition-colors hover:bg-emerald-900"
               >
                 প্যাকেজ দেখুন
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full">
+            <>
+            <div className="hidden overflow-hidden md:block">
+              <table className="w-full table-fixed">
+                <colgroup>
+                  <col className="w-[18%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[42%]" />
+                  <col className="w-[18%]" />
+                  <col className="w-[12%]" />
+                </colgroup>
                 <thead className="bg-slate-50">
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      প্যাকেজ
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      পরিমাণ
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Voucher
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      তারিখ
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      স্ট্যাটাস
-                    </th>
+                    <th className="px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 lg:px-5">প্যাকেজ</th>
+                    <th className="px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 lg:px-5">পরিমাণ</th>
+                    <th className="px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 lg:px-5">Voucher</th>
+                    <th className="px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 lg:px-5">তারিখ</th>
+                    <th className="px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 lg:px-5">স্ট্যাটাস</th>
                   </tr>
                 </thead>
-                <tbody className="bg-white divide-y divide-gray-200">
-                  {currentItems.map((transaction) => (
-                    <tr key={transaction.id} className="hover:bg-slate-50">
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <Wifi className="w-5 h-5 text-pink-600" />
-                          <span className="font-medium text-gray-900">{transaction.packageName}</span>
+                <tbody className="divide-y divide-gray-200 bg-white">
+                  {recentTransactions.map((transaction) => (
+                    <tr key={transaction.id} className="align-top hover:bg-slate-50">
+                      <td className="break-words px-3 py-4 text-sm font-medium text-gray-900 lg:px-5">
+                        <div className="flex items-start gap-2">
+                          <Wifi className="mt-0.5 h-5 w-5 shrink-0 text-pink-600" />
+                          {transaction.packageName}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <span className="text-gray-900 font-semibold">৳{transaction.amount}</span>
-                      </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="break-words px-3 py-4 text-sm font-semibold text-gray-900 lg:px-5">৳{transaction.amount}</td>
+                      <td className="min-w-0 px-3 py-4 lg:px-5">
                         {transaction.status === 'completed' && (transaction.voucherUsername || transaction.wifiPassword) ? (
-                          <div className="space-y-2">
+                          <div className="min-w-0 space-y-2">
                             {transaction.voucherUsername && (
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-bold text-gray-500 w-10">User:</span>
-                                <code className="text-sm bg-gray-100 border border-gray-200 px-3 py-1.5 rounded font-mono text-gray-800 flex-1">
-                                  {transaction.voucherUsername}
-                                </code>
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="w-9 shrink-0 text-xs font-bold text-gray-500">User:</span>
+                                <code className="min-w-0 flex-1 break-all rounded border border-gray-200 bg-gray-100 px-2 py-1.5 font-mono text-xs text-gray-800">{transaction.voucherUsername}</code>
                                 <button
                                   onClick={() => handleCopy(transaction.voucherUsername!, transaction.id, 'user')}
-                                  className="p-2 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200"
+                                  className="shrink-0 rounded border border-blue-200 bg-blue-50 p-2 hover:bg-blue-100"
                                   title="ইউজারনেম কপি করুন"
+                                  aria-label="ইউজারনেম কপি করুন"
                                 >
-                                  {copiedField?.id === transaction.id && copiedField.type === 'user' ? (
-                                    <Check className="w-4 h-4 text-green-600" />
-                                  ) : (
-                                    <Copy className="w-4 h-4 text-blue-600" />
-                                  )}
+                                  {copiedField?.id === transaction.id && copiedField.type === 'user' ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4 text-blue-600" />}
                                 </button>
                               </div>
                             )}
-                            
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-gray-500 w-10">Pass:</span>
-                              <code className="text-sm bg-green-50 border border-green-200 px-3 py-1.5 rounded font-mono text-green-800 flex-1">
-                                {transaction.voucherPassword ?? transaction.wifiPassword}
-                              </code>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="w-9 shrink-0 text-xs font-bold text-gray-500">Pass:</span>
+                              <code className="min-w-0 flex-1 break-all rounded border border-green-200 bg-green-50 px-2 py-1.5 font-mono text-xs text-green-800">{transaction.voucherPassword ?? transaction.wifiPassword}</code>
                               <button
                                 onClick={() => handleCopy(transaction.voucherPassword ?? transaction.wifiPassword!, transaction.id, 'pass')}
-                                className="p-2 bg-green-100 hover:bg-green-200 rounded-lg transition-colors border border-green-300"
+                                className="shrink-0 rounded border border-green-300 bg-green-100 p-2 hover:bg-green-200"
                                 title="পাসওয়ার্ড কপি করুন"
+                                aria-label="পাসওয়ার্ড কপি করুন"
                               >
-                                {copiedField?.id === transaction.id && copiedField.type === 'pass' ? (
-                                  <Check className="w-4 h-4 text-green-700" />
-                                ) : (
-                                  <Copy className="w-4 h-4 text-green-700" />
-                                )}
+                                {copiedField?.id === transaction.id && copiedField.type === 'pass' ? <Check className="h-4 w-4 text-green-700" /> : <Copy className="h-4 w-4 text-green-700" />}
                               </button>
                             </div>
-
-                            {/* Voucher issue timestamp for security */}
-                            {transaction.approvedAt && (
-                              <div className="flex items-center gap-1.5 mt-1 text-[11px] text-emerald-700 bg-emerald-50 rounded-md px-2 py-1 border border-emerald-200">
-                                <Clock className="w-3 h-3 shrink-0" />
-                                <span className="font-medium">কানেক্ট শুরু: {formatBanglaDateTime(transaction.approvedAt, '—')}</span>
-                              </div>
+                            {transaction.voucherId && (
+                              <VoucherCountdown
+                                packageName={transaction.packageName}
+                                expiresAt={transaction.expiresAt}
+                                cancelled={!!transaction.voucherCancelledAt}
+                                showCountdown={voucherSession?.voucherId === transaction.voucherId && !!voucherSession?.connectedOnThisDevice}
+                                connected={voucherSession?.voucherId === transaction.voucherId && !!voucherSession?.connectedOnThisDevice}
+                                onlineSeconds={transaction.onlineSeconds}
+                                dataUsedBytes={transaction.dataUsedBytes}
+                                className="mx-auto mt-3 max-w-xs"
+                              />
                             )}
-                            {(() => {
-                              const validity = getValidityInfo(transaction.approvedAt, transaction.packageName, transaction.packageDuration);
-                              return (
-                                <div className={`rounded-md px-2 py-1 text-xs ${validity.expired ? 'bg-red-100 text-red-700' : validity.warning ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                                  <span className="font-bold">{validity.expired ? 'Expired' : validity.label}</span>
-                                  <span className="ml-2">মেয়াদ শেষ: {validity.exactLabel}</span>
-                                </div>
-                              );
-                            })()}
-                            {(() => {
-                              const usage = getUsageEstimate(transaction.approvedAt, transaction.packageDuration);
-                              return (
-                                <div className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs text-sky-900">
-                                  {usage ? (
-                                    <>
-                                      <div>Online সময় (আনুমানিক): {usage.elapsedLabel}</div>
-                                      <div>ডাটা ব্যবহার: ≈{usage.approximateGigabytes} GB (আনুমানিক)</div>
-                                    </>
-                                  ) : 'Connect করলে আনুমানিক online সময় ও data দেখাবে'}
-                                </div>
-                              );
-                            })()}
                           </div>
                         ) : transaction.status === 'completed' ? (
-                          <span className="text-xs text-gray-600 flex items-center gap-1">
-                            <Key className="w-4 h-4" />
-                            WiFi Password আসবে
-                          </span>
+                          <span className="flex items-center gap-1 text-xs text-gray-600"><Key className="h-4 w-4 shrink-0" />WiFi Password আসবে</span>
                         ) : transaction.status === 'pending' ? (
-                          <span className="text-xs text-gray-500 flex items-center gap-1">
-                            <Clock className="w-4 h-4" />
-                            পেমেন্ট যাচাইয়ের অপেক্ষায়
-                          </span>
+                          <span className="flex items-center gap-1 text-xs text-gray-500"><Clock className="h-4 w-4 shrink-0" />পেমেন্ট যাচাইয়ের অপেক্ষায়</span>
                         ) : (
-                          <span className="text-xs text-red-600 ">আবার চেষ্টা করুন</span>
+                          <span className="text-xs text-red-600">আবার চেষ্টা করুন</span>
                         )}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2 text-sm text-gray-600">
-                          <Clock className="w-4 h-4" />
-                          {transaction.date}
-                        </div>
+                      <td className="break-words px-3 py-4 text-sm text-gray-600 lg:px-5">
+                        <span className="flex items-start gap-2"><Clock className="mt-0.5 h-4 w-4 shrink-0" />{transaction.date}</span>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        {getStatusBadge(transaction.status)}
-                      </td>
+                      <td className="px-3 py-4 lg:px-5">{getStatusBadge(transaction.status)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </div>
-
-        {/* Pagination */}
-        {transactions.length > itemsPerPage && (
-          <div className="mt-4 flex justify-center">
-            <nav className="inline-flex -space-x-px">
-              <button
-                onClick={() => handlePageChange(currentPage - 1)}
-                className={`px-3 py-2 ml-0 leading-tight text-gray-500 bg-white border border-gray-300 rounded-l-lg hover:bg-gray-100 hover:text-gray-700 ${currentPage === 1 ? 'pointer-events-none opacity-50' : ''}`}
-                disabled={currentPage === 1}
-              >
-                পূর্ববর্তী
-              </button>
-              {Array.from({ length: totalPages }, (_, index) => (
-                <button
-                  key={index + 1}
-                  onClick={() => handlePageChange(index + 1)}
-                  className={`px-3 py-2 leading-tight text-gray-500 bg-white border border-gray-300 hover:bg-gray-100 hover:text-gray-700 ${currentPage === index + 1 ? 'bg-gray-100 text-gray-700' : ''}`}
-                >
-                  {index + 1}
-                </button>
+            <div className="space-y-3 p-3 md:hidden">
+              {recentTransactions.map((transaction) => (
+                <article key={transaction.id} className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                  <div className="flex min-w-0 items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <Wifi className="mt-0.5 h-5 w-5 shrink-0 text-pink-600" />
+                      <div className="min-w-0">
+                        <h3 className="break-words font-semibold text-gray-900">{transaction.packageName}</h3>
+                        <p className="mt-1 break-words text-xs text-gray-500">{transaction.date}</p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <span className="font-semibold text-gray-900">৳{transaction.amount}</span>
+                      {getStatusBadge(transaction.status)}
+                    </div>
+                  </div>
+                  <div className="mt-3 border-t border-slate-100 pt-3">
+                    {transaction.status === 'completed' && (transaction.voucherUsername || transaction.wifiPassword) ? (
+                      <div className="min-w-0 space-y-2">
+                        {transaction.voucherUsername && (
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="w-9 shrink-0 text-xs font-bold text-gray-500">User:</span>
+                            <code className="min-w-0 flex-1 break-all rounded border border-gray-200 bg-gray-100 px-2 py-1.5 font-mono text-xs text-gray-800">{transaction.voucherUsername}</code>
+                            <button onClick={() => handleCopy(transaction.voucherUsername!, transaction.id, 'user')} className="shrink-0 rounded border border-blue-200 bg-blue-50 p-2" title="ইউজারনেম কপি করুন" aria-label="ইউজারনেম কপি করুন">
+                              {copiedField?.id === transaction.id && copiedField.type === 'user' ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4 text-blue-600" />}
+                            </button>
+                          </div>
+                        )}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="w-9 shrink-0 text-xs font-bold text-gray-500">Pass:</span>
+                          <code className="min-w-0 flex-1 break-all rounded border border-green-200 bg-green-50 px-2 py-1.5 font-mono text-xs text-green-800">{transaction.voucherPassword ?? transaction.wifiPassword}</code>
+                          <button onClick={() => handleCopy(transaction.voucherPassword ?? transaction.wifiPassword!, transaction.id, 'pass')} className="shrink-0 rounded border border-green-300 bg-green-100 p-2" title="পাসওয়ার্ড কপি করুন" aria-label="পাসওয়ার্ড কপি করুন">
+                            {copiedField?.id === transaction.id && copiedField.type === 'pass' ? <Check className="h-4 w-4 text-green-700" /> : <Copy className="h-4 w-4 text-green-700" />}
+                          </button>
+                        </div>
+                        {transaction.voucherId && (
+                          <VoucherCountdown
+                            packageName={transaction.packageName}
+                            expiresAt={transaction.expiresAt}
+                            cancelled={!!transaction.voucherCancelledAt}
+                            showCountdown={voucherSession?.voucherId === transaction.voucherId && !!voucherSession?.connectedOnThisDevice}
+                            connected={voucherSession?.voucherId === transaction.voucherId && !!voucherSession?.connectedOnThisDevice}
+                            onlineSeconds={transaction.onlineSeconds}
+                            dataUsedBytes={transaction.dataUsedBytes}
+                            className="mx-auto mt-3 max-w-xs"
+                          />
+                        )}
+                      </div>
+                    ) : transaction.status === 'completed' ? (
+                      <span className="flex items-center gap-1 text-xs text-gray-600"><Key className="h-4 w-4" />WiFi Password আসবে</span>
+                    ) : transaction.status === 'pending' ? (
+                      <span className="flex items-center gap-1 text-xs text-gray-500"><Clock className="h-4 w-4" />পেমেন্ট যাচাইয়ের অপেক্ষায়</span>
+                    ) : (
+                      <span className="text-xs text-red-600">আবার চেষ্টা করুন</span>
+                    )}
+                  </div>
+                </article>
               ))}
-              <button
-                onClick={() => handlePageChange(currentPage + 1)}
-                className={`px-3 py-2 mr-0 leading-tight text-gray-500 bg-white border border-gray-300 rounded-r-lg hover:bg-gray-100 hover:text-gray-700 ${currentPage === totalPages ? 'pointer-events-none opacity-50' : ''}`}
-                disabled={currentPage === totalPages}
-              >
-                পরবর্তী
-              </button>
-            </nav>
-          </div>
-        )}
+            </div>
+            </>
+          )}
+        </section>
 
         {/* Quick Actions */}
         <div className="mt-8">
           <button
             onClick={() => navigate('/')}
-            className="w-full md:w-1/2 bg-gradient-to-r from-pink-500 to-purple-600 text-white p-6 rounded-2xl shadow-lg hover:from-pink-600 hover:to-purple-700 transition-all text-left"
+            className="w-full bg-gradient-to-r from-pink-500 to-purple-600 text-white p-6 rounded-2xl shadow-lg hover:from-pink-600 hover:to-purple-700 transition-all text-left"
           >
             <Wifi className="w-8 h-8 mb-3" />
             <h3 className="text-lg font-bold mb-1">নতুন প্যাকেজ কিনুন</h3>
@@ -636,7 +666,7 @@ export default function UserProfile() {
 
       {/* Footer */}
       <footer className="bg-white border-t border-slate-200 mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
           <div className="text-center text-slate-500">
             <p className="mb-2">© ২০২৬ WiFi রিচার্জ সেন্টার। সর্বস্বত্ব সংরক্ষিত।</p>
           </div>

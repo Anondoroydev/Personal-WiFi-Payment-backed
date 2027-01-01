@@ -1,6 +1,5 @@
-import { CheckCircle, Clock, XCircle, Calendar, Phone, Hash, User, Wifi, Key, Copy, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CheckCircle, Clock, XCircle, Calendar, Phone, Hash, User, Wifi, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Transaction } from '../pages/Home';
-import { copyToClipboard } from '../utils/clipboard';
 import { useState } from 'react';
 
 interface TransactionHistoryProps {
@@ -41,15 +40,6 @@ export function TransactionHistory({ transactions }: TransactionHistoryProps) {
         return 'bg-yellow-100 text-yellow-800';
       case 'failed':
         return 'bg-red-100 text-red-800';
-    }
-  };
-
-  const handleCopyPassword = async (password: string) => {
-    const success = await copyToClipboard(password);
-    if (success) {
-      alert('Password কপি হয়েছে!');
-    } else {
-      alert('Password কপি করতে সমস্যা হয়েছে।');
     }
   };
 
@@ -162,18 +152,9 @@ export function TransactionHistory({ transactions }: TransactionHistoryProps) {
                       ✓ পেমেন্ট সফলভাবে সম্পন্ন হয়েছে
                     </p>
                     {(transaction.voucherUsername || transaction.wifiPassword) ? (
-                      <div className="space-y-3">
-                        {transaction.voucherUsername && (
-                          <div className="flex items-center gap-3 bg-white p-3 rounded-lg border border-green-100">
-                            <span className="text-sm font-bold text-gray-600 w-16">User:</span>
-                            <code className="text-sm font-mono font-bold text-gray-900 flex-1">{transaction.voucherUsername}</code>
-                          </div>
-                        )}
-                        <div className="flex items-center gap-3 bg-white p-3 rounded-lg border border-green-100">
-                          <span className="text-sm font-bold text-gray-600 w-16">Pass:</span>
-                          <code className="text-sm font-mono font-bold text-green-700 flex-1">••••••••</code>
-                        </div>
-                      </div>
+                      <p className="text-xs text-gray-600">
+                        Username ও password কানেক্ট প্যানেলের countdown-এ দেখুন।
+                      </p>
                     ) : (
                       <p className="text-xs text-gray-600">
                         আপনার account থেকে login করে প্রোফাইল পেজে WiFi Password পাবেন

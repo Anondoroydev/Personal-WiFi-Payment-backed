@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Wifi,
   CheckCircle,
@@ -12,17 +12,15 @@ import {
   Clock,
   XCircle,
   RefreshCw,
-  Copy,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { PaymentForm } from "../components/PaymentForm";
-import { TransactionHistory } from "../components/TransactionHistory";
 import { PaymentReceipt } from "../components/PaymentReceipt";
 import { AnnouncementBanner } from "../components/AnnouncementBanner";
 import { PromoSlider } from "../components/PromoSlider";
 import { VoucherLoginForm } from "../components/VoucherLoginForm";
 import { PENDING_VOUCHER_PAYMENT_KEY } from "../utils/events";
-import { api, ApiError } from "../services/api";
+import { api, ApiError, MyVoucherSession, Package as ApiPackage } from "../services/api";
 import { copyToClipboard } from "../utils/clipboard";
 import { toast } from "sonner";
 import { subscribeToRealtimeEvents, notifyDataChanged } from "../utils/events";
@@ -30,6 +28,7 @@ import { subscribeToRealtimeEvents, notifyDataChanged } from "../utils/events";
 export interface WiFiPackage {
   id: string;
   name: string;
+  type?: "INTERNET" | "TV";
   speed: string;
   duration: string;
   price: number;
@@ -44,6 +43,7 @@ export interface Transaction {
   amount: number;
   name: string;
   macAddress: string;
+  deviceName?: string;
   phoneNumber: string;
   transactionId: string;
   paymentMethod: string;
@@ -57,6 +57,11 @@ export interface Transaction {
   voucherPassword?: string;
   voucherId?: string;
   createdAt?: string;
+  expiresAt?: string | null;
+  voucherCancelledAt?: string | null;
+  voucherConnected?: boolean;
+  onlineSeconds?: number;
+  dataUsedBytes?: number;
   [key: string]: unknown;
 }
 
@@ -64,6 +69,7 @@ const wifiPackages: WiFiPackage[] = [
   {
     id: "1",
     name: "ডেইলি প্যাক",
+    type: "INTERNET",
     speed: "৫ Mbps",
     duration: "১২ ঘন্টা",
     price: 10,
@@ -73,6 +79,7 @@ const wifiPackages: WiFiPackage[] = [
   {
     id: "2",
     name: "সাপ্তাহিক প্যাক",
+    type: "INTERNET",
     speed: "১০ Mbps",
     duration: "৭ দিন",
     price: 50,
@@ -83,6 +90,7 @@ const wifiPackages: WiFiPackage[] = [
   {
     id: "3",
     name: "মাসিক প্যাক",
+    type: "INTERNET",
     speed: "১৫ Mbps",
     duration: "৩০ দিন",
     price: 100,
@@ -92,6 +100,7 @@ const wifiPackages: WiFiPackage[] = [
   {
     id: "4",
     name: "টিভি প্যাক",
+    type: "TV",
     speed: "৮০ Mbps",
     duration: "৩০ দিন",
     price: 200,
@@ -99,6 +108,59 @@ const wifiPackages: WiFiPackage[] = [
     color: "from-indigo-500 to-purple-600",
   },
 ];
+
+type PackageGroup = "daily" | "weekly" | "monthly" | "tv" | "other";
+const PURCHASE_KEY_PREFIX = "wifiPurchaseKey";
+
+function getPackageGroup(pkg: Pick<ApiPackage, "name" | "type" | "duration"> | WiFiPackage): PackageGroup {
+  const name = pkg.name.toLowerCase();
+  if (pkg.type === "TV" || name.includes("tv") || name.includes("টিভি")) return "tv";
+  if (pkg.duration === 1 || name.includes("daily") || name.includes("ডেইলি")) return "daily";
+  if (pkg.duration === 7 || name.includes("weekly") || name.includes("সাপ্তাহিক")) return "weekly";
+  if (pkg.duration === 30 || name.includes("monthly") || name.includes("মাসিক")) return "monthly";
+  return "other";
+}
+
+function toWifiPackage(pkg: ApiPackage, index: number): WiFiPackage {
+  const group = getPackageGroup(pkg);
+  const names: Record<Exclude<PackageGroup, "other">, string> = {
+    daily: "ডেইলি প্যাক",
+    weekly: "সাপ্তাহিক প্যাক",
+    monthly: "মাসিক প্যাক",
+    tv: "টিভি প্যাক",
+  };
+  const durations: Record<Exclude<PackageGroup, "other">, string> = {
+    daily: "১২ ঘন্টা",
+    weekly: "৭ দিন",
+    monthly: "৩০ দিন",
+    tv: "৩০ দিন",
+  };
+  const colors = [
+    "from-blue-500 to-cyan-500",
+    "from-purple-500 to-pink-500",
+    "from-orange-500 to-red-500",
+    "from-indigo-500 to-purple-600",
+  ];
+  const groupFeatures: Record<Exclude<PackageGroup, "other">, string[]> = {
+    daily: ["১টা ডিভাইস", "১২ ঘন্টা ভ্যালিড", "বেসিক সাপোর্ট"],
+    weekly: ["১টা ডিভাইস", "৭ দিন ভ্যালিড", "স্ট্যান্ডার্ড সাপোর্ট"],
+    monthly: ["১টা ডিভাইস", "৩০ দিন ভ্যালিড", "প্রায়োরিটি সাপোর্ট"],
+    tv: ["শুধু টিভির জন্য", "৩০ দিন ভ্যালিড", "প্রিমিয়াম সাপোর্ট"],
+  };
+  const knownGroup = group === "other" ? null : group;
+
+  return {
+    id: pkg.id,
+    name: knownGroup ? names[knownGroup] : pkg.name,
+    type: pkg.type,
+    speed: group === "tv" ? "৮০ Mbps" : pkg.price >= 100 ? "১৫ Mbps" : pkg.price >= 50 ? "১০ Mbps" : "৫ Mbps",
+    duration: knownGroup ? durations[knownGroup] : `${pkg.duration} দিন`,
+    price: pkg.price,
+    features: knownGroup ? groupFeatures[knownGroup] : ["১টা ডিভাইস", `${pkg.duration} দিন ভ্যালিড`, "সাপোর্ট"],
+    popular: group === "weekly" || pkg.price === 50,
+    color: colors[index % colors.length],
+  };
+}
 
 export default function Home() {
   const navigate = useNavigate();
@@ -109,44 +171,81 @@ export default function Home() {
   const [packages, setPackages] = useState<WiFiPackage[]>(wifiPackages);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
+  const [purchaseLoadingIds, setPurchaseLoadingIds] = useState<Set<string>>(() => new Set());
+  const purchaseInProgress = useRef(new Set<string>());
+  const transactionsRequestInProgress = useRef(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [lastTransaction, setLastTransaction] = useState<Transaction | null>(
     null,
   );
   const [showReceipt, setShowReceipt] = useState(false);
-  const [walletBalance, setWalletBalance] = useState(0);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletBalanceError, setWalletBalanceError] = useState("");
+  const [myVoucherSession, setMyVoucherSession] = useState<MyVoucherSession | null>(null);
+  const [voucherSessionChecked, setVoucherSessionChecked] = useState(false);
+  const handleVoucherStatusChange = useCallback((status: MyVoucherSession | null) => {
+    setMyVoucherSession(status);
+    setVoucherSessionChecked(!!status);
+  }, []);
+  const refreshWalletBalance = useCallback(async () => {
+    if (!localStorage.getItem("userToken")) {
+      setWalletBalance(null);
+      setWalletBalanceError("");
+      return;
+    }
+    try {
+      const wallet = await api.getWalletBalance();
+      setWalletBalance(wallet.balance);
+      setWalletBalanceError("");
+    } catch (error) {
+      setWalletBalanceError(
+        `Wallet balance লোড করা যায়নি: ${error instanceof Error ? error.message : "আবার চেষ্টা করুন"}`,
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const verifyAdmin = async () => {
+      const token =
+        localStorage.getItem("adminToken") ??
+        localStorage.getItem("userToken");
+      if (!token) {
+        setIsAdmin(false);
+        return;
+      }
+
+      try {
+        const account = await api.getCurrentAccount(token);
+        if (active) setIsAdmin(account.role === "ADMIN");
+      } catch {
+        if (active) setIsAdmin(false);
+      }
+    };
+
+    void verifyAdmin();
+    window.addEventListener("storage", verifyAdmin);
+    window.addEventListener("auth_changed", verifyAdmin);
+    return () => {
+      active = false;
+      window.removeEventListener("storage", verifyAdmin);
+      window.removeEventListener("auth_changed", verifyAdmin);
+    };
+  }, []);
 
   useEffect(() => {
     const userStr = localStorage.getItem("currentUser");
     if (userStr) {
       setCurrentUser(JSON.parse(userStr));
-      api.getWalletBalance()
-        .then((wallet) => setWalletBalance(wallet.balance))
-        .catch(() => setWalletBalance(0));
+      void refreshWalletBalance();
     }
 
     loadTransactions();
 
     // Fetch dynamic package IDs from backend
     api.getPackages().then((backendPkgs) => {
-      setPackages(backendPkgs.map((pkg, index) => ({
-        id: pkg.id,
-        name: pkg.name,
-        speed: pkg.type === 'TV' ? '80 Mbps' : pkg.price >= 100 ? '15 Mbps' : pkg.price >= 50 ? '10 Mbps' : '5 Mbps',
-        duration: pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`,
-        price: pkg.price,
-        features: pkg.type === 'TV'
-          ? ['শুধু টিভির জন্য', '৩০ দিন ভ্যালিড', 'প্রিমিয়াম সাপোর্ট']
-          : ['১টা ডিভাইস', `${pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`} ভ্যালিড`, 'সাপোর্ট'],
-        popular: pkg.price === 50,
-        color: index % 4 === 0
-          ? 'from-blue-500 to-cyan-500'
-          : index % 4 === 1
-            ? 'from-purple-500 to-pink-500'
-            : index % 4 === 2
-              ? 'from-orange-500 to-red-500'
-              : 'from-indigo-500 to-purple-600',
-      })));
+      setPackages(backendPkgs.map(toWifiPackage));
     }).catch((error) => {
       toast.error(error instanceof Error ? error.message : 'Package লিস্ট লোড করা যায়নি');
     });
@@ -156,45 +255,27 @@ export default function Home() {
       loadTransactions(false);
     });
     const unsubscribeWallet = subscribeToRealtimeEvents('wallet', () => {
-      const userStr = localStorage.getItem("currentUser");
-      if (userStr) {
-        api.getWalletBalance()
-          .then((wallet) => setWalletBalance(wallet.balance))
-          .catch(() => setWalletBalance(0));
-      }
+      void refreshWalletBalance();
     });
     const unsubscribePackages = subscribeToRealtimeEvents('packages', () => {
-      api.getPackages().then((backendPkgs) => {
-        setPackages(backendPkgs.map((pkg, index) => ({
-          id: pkg.id,
-          name: pkg.name,
-          speed: pkg.type === 'TV' ? '80 Mbps' : pkg.price >= 100 ? '15 Mbps' : pkg.price >= 50 ? '10 Mbps' : '5 Mbps',
-          duration: pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`,
-          price: pkg.price,
-          features: pkg.type === 'TV'
-            ? ['শুধু টিভির জন্য', '৩০ দিন ভ্যালিড', 'প্রিমিয়াম সাপোর্ট']
-            : ['১টা ডিভাইস', `${pkg.duration >= 720 ? '৩০ দিন' : pkg.duration >= 168 ? '৭ দিন' : `${pkg.duration} ঘন্টা`} ভ্যালিড`, 'সাপোর্ট'],
-          popular: pkg.price === 50,
-          color: index % 4 === 0
-            ? 'from-blue-500 to-cyan-500'
-            : index % 4 === 1
-              ? 'from-purple-500 to-pink-500'
-              : index % 4 === 2
-                ? 'from-orange-500 to-red-500'
-                : 'from-indigo-500 to-purple-600',
-        })));
+      api.getPackages(true).then((backendPkgs) => {
+        setPackages(backendPkgs.map(toWifiPackage));
       }).catch(() => undefined);
     });
 
     // Silent polling for cross-device real-time sync (e.g. admin on mobile approves payment for user on laptop)
     const interval = setInterval(() => {
-      loadTransactions(false);
-    }, 10000);
+      if (document.visibilityState === 'visible') {
+        loadTransactions(false);
+        void refreshWalletBalance();
+      }
+    }, 60000);
 
     // Refresh when user comes back to the tab (visibility change)
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         loadTransactions(false);
+        void refreshWalletBalance();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -206,41 +287,20 @@ export default function Home() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [refreshWalletBalance]);
 
 
 
   const loadTransactions = async (showLoading = true) => {
+    if (transactionsRequestInProgress.current) return;
+    transactionsRequestInProgress.current = true;
     try {
       if (showLoading) setLoading(true);
       const userStr = localStorage.getItem("currentUser");
-      const adminToken = localStorage.getItem("adminToken");
-      let currentUserId = null;
-      let currentUserPhone = null;
-      let role = null;
-
-      if (userStr) {
-        const user = JSON.parse(userStr);
-        currentUserId = user.id;
-        currentUserPhone = user.phoneNumber;
-        role = user.role;
-      }
 
       let filteredPayments = [];
 
-      if (adminToken || role === 'ADMIN') {
-        const data = await api.getPayments();
-        filteredPayments = data.payments || [];
-        // Filter transactions to show only current user's payments (if needed)
-        if (currentUserId || currentUserPhone) {
-          filteredPayments = filteredPayments.filter((payment: Transaction) => {
-            return (
-              (currentUserId && payment.userId === currentUserId) ||
-              (currentUserPhone && payment.phoneNumber === currentUserPhone)
-            );
-          });
-        }
-      } else if (userStr) {
+      if (userStr && localStorage.getItem("userToken")) {
         const data = await api.getUserPayments();
         filteredPayments = data.payments || [];
       } else {
@@ -260,24 +320,48 @@ export default function Home() {
         setTransactions([]);
       }
     } finally {
-      setLoading(false);
+      transactionsRequestInProgress.current = false;
+      if (showLoading) setLoading(false);
     }
   };
 
   const handleSelectPackage = async (pkg: WiFiPackage) => {
+    if (myVoucherSession?.hasValidVoucher || (currentUser && !voucherSessionChecked)) {
+      toast.error(myVoucherSession?.hasValidVoucher
+        ? `আপনার ${myVoucherSession.packageName} প্যাকেজের ভাউচার এখনো বৈধ। নতুন প্যাকেজ কিনতে Admin-কে বর্তমান ভাউচার বাতিল করতে বলুন।`
+        : 'বর্তমান ভাউচারের অবস্থা যাচাই হচ্ছে। যাচাই শেষ হলে আবার চেষ্টা করুন।');
+      return;
+    }
+    if (purchaseInProgress.current.has(pkg.id)) return;
+    purchaseInProgress.current.add(pkg.id);
+    setPurchaseLoadingIds((current) => new Set(current).add(pkg.id));
+
     const userStr = localStorage.getItem('currentUser');
     const userToken = localStorage.getItem('userToken');
     if (!userStr || !userToken) {
+      purchaseInProgress.current.delete(pkg.id);
+      setPurchaseLoadingIds((current) => {
+        const next = new Set(current);
+        next.delete(pkg.id);
+        return next;
+      });
       toast.error('প্যাকেজ কিনতে অনুগ্রহ করে প্রথমে লগইন করুন।');
       localStorage.removeItem('currentUser');
       navigate('/login');
       return;
     }
     try {
-      setLoading(true);
-      const backendPkgs = await api.getPackages();
-      const matched = backendPkgs.find((item) => item.price === pkg.price)
-        ?? backendPkgs.find((item) => item.name === pkg.name);
+      const storedUser = JSON.parse(userStr) as { id?: unknown };
+      if (typeof storedUser.id !== "string" || !storedUser.id) {
+        throw new Error("আপনার account তথ্য পাওয়া যায়নি। আবার লগইন করুন।");
+      }
+
+      const backendPkgs = await api.getPackages(true);
+      const packageGroup = getPackageGroup(pkg);
+      const matched = backendPkgs.find((item) => item.id === pkg.id)
+        ?? (packageGroup === "other"
+          ? backendPkgs.find((item) => item.name.toLowerCase() === pkg.name.toLowerCase())
+          : backendPkgs.find((item) => getPackageGroup(item) === packageGroup));
       if (!matched) throw new Error(`${pkg.name} প্যাকেজটি সার্ভারে পাওয়া যায়নি`);
       const wallet = await api.getWalletBalance();
       if (wallet.balance < matched.price) {
@@ -285,29 +369,27 @@ export default function Home() {
         navigate('/add-balance');
         return;
       }
-      const result = await api.purchasePackage(matched.id);
-      const voucher = (result.payment as any)?.voucher;
-      if (voucher?.username && voucher?.password) {
-        localStorage.setItem(PENDING_VOUCHER_PAYMENT_KEY, result.payment.id);
+      const purchaseStorageKey = `${PURCHASE_KEY_PREFIX}:${storedUser.id}:${matched.id}`;
+      const purchaseKey = localStorage.getItem(purchaseStorageKey) ?? crypto.randomUUID();
+      localStorage.setItem(purchaseStorageKey, purchaseKey);
+      const result = await api.purchasePackage(matched.id, purchaseKey);
+      const voucher = result.payment?.voucher;
+      if (!result.payment?.id || !voucher?.id || !voucher.username || !voucher.password) {
+        throw new Error('প্যাকেজ কেনা সম্পন্ন হলেও সঠিক ভাউচার পাওয়া যায়নি। টাকা কাটা হয়েছে কি না যাচাই করতে Wallet দেখুন; আবার কিনবেন না।');
       }
-      toast.success(
-        voucher
-          ? `প্যাকেজ কিনা হয়েছে। Username: ${voucher.username} | Password: ${voucher.password}`
-          : `প্যাকেজ কিনা হয়েছে। Wallet balance: ৳${result.balance}`,
-      );
-      await loadTransactions(false);
+      localStorage.removeItem(purchaseStorageKey);
+      localStorage.setItem(PENDING_VOUCHER_PAYMENT_KEY, result.payment.id);
+      setWalletBalance(result.balance);
+      setWalletBalanceError("");
+      toast.success('প্যাকেজ কেনা হয়েছে। ভাউচার দিয়ে স্বয়ংক্রিয়ভাবে কানেক্ট করা হচ্ছে।');
       notifyDataChanged('payments');
+      notifyDataChanged('wallet');
       notifyDataChanged('vouchers');
-      try {
-        const wallet = await api.getWalletBalance();
-        setWalletBalance(wallet.balance);
-      } catch {
-        setWalletBalance((balance) => Math.max(0, balance - pkg.price));
-      }
+      void loadTransactions(false);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Package purchase failed';
       const status = error instanceof ApiError ? error.status : undefined;
-      if (message.includes('Unauthorized') || message.includes('মেয়াদ শেষ')) {
+      if (status === 401 || message.includes('Unauthorized') || message.includes('মেয়াদ শেষ')) {
         localStorage.removeItem('userToken');
         localStorage.removeItem('currentUser');
         toast.error('লগইন সেশন মেয়াদ শেষ। আবার লগইন করুন।');
@@ -315,15 +397,23 @@ export default function Home() {
         return;
       }
       if (status === 402 || message.toLowerCase().includes('insufficient') || message.toLowerCase().includes('balance')) {
-        toast.info(`ব্যালেন্স যথেষ্ট নয়। আগে টাকা Add করুন। প্যাকেজের দাম ৳${pkg.price}।`);
+        toast.error(`ব্যালেন্স যথেষ্ট নয়। প্যাকেজের দাম ৳${pkg.price}। আগে Wallet-এ টাকা যোগ করুন।`);
         navigate('/add-balance');
-      } else if (status === 409 || message.toLowerCase().includes('voucher')) {
-        toast.error(`${pkg.name} প্যাকেজের voucher stock নেই। Admin voucher যোগ করার পর আবার চেষ্টা করুন।`);
+      } else if (status === 409 || /stock|no voucher|voucher unavailable/i.test(message)) {
+        toast.error(`${pkg.name} প্যাকেজের ভাউচার স্টক নেই। Admin-কে ওই package-এর ভাউচার যোগ করতে বলুন।`);
       } else {
-        toast.error(message);
+        const retryWarning = message.includes('সংযোগ স্থাপন করা সম্ভব হয়নি')
+          ? ' টাকা কাটা হয়েছে কি না নিশ্চিত হতে Wallet ও voucher history দেখুন; তারপর আবার চেষ্টা করুন।'
+          : '';
+        toast.error(`প্যাকেজ কেনা যায়নি: ${message}${retryWarning}`);
       }
     } finally {
-      setLoading(false);
+      purchaseInProgress.current.delete(pkg.id);
+      setPurchaseLoadingIds((current) => {
+        const next = new Set(current);
+        next.delete(pkg.id);
+        return next;
+      });
     }
   };
 
@@ -344,7 +434,7 @@ export default function Home() {
       const looksLikeLocalId = typeof packageIdToSend === 'string' && packageIdToSend.length <= 3;
       if (looksLikeLocalId || !packageIdToSend.startsWith('cms')) {
         // Fetch canonical packages from backend and match by price
-        const backendPkgs = await api.getPackages();
+        const backendPkgs = await api.getPackages(true);
         const matched = backendPkgs.find((bp: any) => bp.price === selectedPackage.price);
         if (matched && matched.id) {
           packageIdToSend = matched.id;
@@ -401,7 +491,7 @@ export default function Home() {
 
       {/* Modern Header */}
       <header className="bg-white shadow-sm sticky top-0 z-50 border-b">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="w-full px-4 sm:px-6">
           <div className="flex items-center justify-between h-16 sm:h-20">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 sm:w-12 sm:h-12 bg-gradient-to-br from-purple-600 to-pink-600 rounded-xl flex items-center justify-center shadow-lg">
@@ -418,14 +508,18 @@ export default function Home() {
             </div>
             <div className="flex items-center gap-2 sm:gap-3">
               {currentUser && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/user/profile')}
-                  className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-black text-emerald-800 sm:px-4"
-                  aria-label={`Wallet balance ৳${walletBalance}`}
-                >
-                  Wallet <span>৳{walletBalance}</span>
-                </button>
+                <div className="flex flex-col items-end">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/user/profile')}
+                    className={`flex items-center gap-2 rounded-lg border ${walletBalanceError ? 'border-red-300 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'} px-3 py-2 text-sm font-black sm:px-4`}
+                    aria-label={`Wallet balance ${walletBalance === null ? 'লোড হচ্ছে' : `৳${walletBalance}`}`}
+                    title={walletBalanceError || undefined}
+                  >
+                    Wallet <span>৳{walletBalance ?? '—'}</span>
+                  </button>
+                  {walletBalanceError && <p role="alert" className="mt-1 max-w-56 text-right text-[11px] font-semibold text-red-700">{walletBalanceError}</p>}
+                </div>
               )}
               <button
                 onClick={() => copyToClipboard("01826339098")}
@@ -435,9 +529,9 @@ export default function Home() {
                 <span className="hidden sm:inline">০১৮২৬৩৩৯০৯৮</span>
                 <span className="sm:hidden">কল</span>
               </button>
-              {localStorage.getItem('adminToken') && (
+              {isAdmin && (
                 <button
-                  onClick={() => navigate('/admin/dashboard')}
+                  onClick={() => navigate('/admin/payments')}
                   className="flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white sm:px-4"
                 >
                   অ্যাডমিন প্যানেল
@@ -478,7 +572,7 @@ export default function Home() {
       {/* Live Payment Status Banner for User */}
       {transactions.length > 0 && !showPaymentForm && (
         <div className="bg-white border-b border-gray-200 shadow-inner">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
+          <div className="w-full px-4 sm:px-6 py-3">
             {(() => {
               const latest = transactions[0];
               if (latest.status === 'pending') {
@@ -522,30 +616,6 @@ export default function Home() {
                         </p>
                       </div>
                     </div>
-                    {(latest.voucherUsername || latest.wifiPassword) && (
-                      <div className="w-full md:w-auto grid gap-2 rounded-2xl border border-emerald-300/70 bg-white/10 p-3 sm:grid-cols-2">
-                        {latest.voucherUsername && (
-                          <button
-                            type="button"
-                            onClick={() => void copyToClipboard(latest.voucherUsername ?? '')}
-                            className="rounded-xl border border-white/30 bg-white/15 px-3 py-2 text-left"
-                          >
-                            <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-100">Voucher Username</span>
-                            <strong className="mt-1 block break-all font-mono text-base text-white">{latest.voucherUsername}</strong>
-                          </button>
-                        )}
-                        {(latest.voucherPassword || latest.wifiPassword) && (
-                          <button
-                            type="button"
-                            onClick={() => void copyToClipboard(latest.voucherPassword || latest.wifiPassword || '')}
-                            className="rounded-xl border border-white/30 bg-white/15 px-3 py-2 text-left"
-                          >
-                            <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-100">Voucher Password</span>
-                            <strong className="mt-1 block break-all font-mono text-base text-white">{latest.voucherPassword || latest.wifiPassword}</strong>
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </div>
                 );
               } else if (latest.status === 'failed') {
@@ -574,7 +644,7 @@ export default function Home() {
       {/* Hero Section */}
       {!showPaymentForm && (
         <section className="bg-gradient-to-br from-purple-600 via-purple-700 to-pink-600 text-white py-12 sm:py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="w-full px-4 sm:px-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-center">
               {/* Left Side - Text Content */}
               <div className="text-center lg:text-left">
@@ -725,12 +795,15 @@ export default function Home() {
       )}
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+      <main className="w-full px-4 sm:px-6 py-8 sm:py-12">
         {!showPaymentForm && (
           <div>
             {/* Voucher Login Form - connect to WiFi router */}
             <div className="mb-16">
-              <VoucherLoginForm />
+              <VoucherLoginForm
+                walletBalance={walletBalance ?? 0}
+                onVoucherStatusChange={handleVoucherStatusChange}
+              />
             </div>
 
             <div className="text-center mb-8 sm:mb-12" id="packages">
@@ -741,6 +814,22 @@ export default function Home() {
                 সাশ্রয়ী মূল্যে দ্রুত গতির ইন্টারনেট
               </p>
             </div>
+
+            {currentUser && (!voucherSessionChecked || myVoucherSession?.hasValidVoucher) && (
+              <div role="status" className={`mb-5 rounded-xl border p-4 text-sm ${
+                myVoucherSession?.hasValidVoucher
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}>
+                {!voucherSessionChecked
+                  ? 'আপনার বর্তমান ভাউচার যাচাই হচ্ছে; এই সময় নতুন প্যাকেজ কেনা বন্ধ থাকবে।'
+                  : `আপনার ${myVoucherSession?.packageName} প্যাকেজের ভাউচার এখনো বৈধ${
+                    myVoucherSession?.expiresAt
+                      ? ` — মেয়াদ শেষ ${new Date(myVoucherSession.expiresAt).toLocaleString('bn-BD')}`
+                      : ''
+                  }। নতুন প্যাকেজ নিতে Admin-কে বর্তমান ভাউচার বাতিল করতে বলুন।`}
+              </div>
+            )}
 
             {/* Package Cards - Original Design */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
@@ -804,10 +893,22 @@ export default function Home() {
                   <div className="px-6 pb-6">
                     <button
                       onClick={() => handleSelectPackage(pkg)}
-                      disabled={loading}
+                      disabled={
+                        purchaseLoadingIds.has(pkg.id) ||
+                        !!myVoucherSession?.hasValidVoucher ||
+                        (!!currentUser && !voucherSessionChecked)
+                      }
+                      aria-busy={purchaseLoadingIds.has(pkg.id)}
+                      title={myVoucherSession?.hasValidVoucher
+                        ? `বর্তমান ${myVoucherSession.packageName} প্যাকেজটি বৈধ`
+                        : undefined}
                       className={`w-full bg-gradient-to-r ${pkg.color} text-white py-3.5 rounded-xl font-bold text-base shadow-lg transition-all disabled:cursor-not-allowed disabled:opacity-60`}
                     >
-                      {loading ? 'ক্রয় করা হচ্ছে...' : 'এখনই কিনুন →'}
+                      {purchaseLoadingIds.has(pkg.id)
+                        ? 'ক্রয় করা হচ্ছে...'
+                        : myVoucherSession?.hasValidVoucher
+                          ? 'বর্তমান ভাউচার চালু আছে'
+                          : 'এখনই কিনুন →'}
                     </button>
                   </div>
                 </div>
@@ -825,12 +926,6 @@ export default function Home() {
           />
         )}
 
-        {!showPaymentForm && currentUser && transactions.length > 0 && (
-          <div className="mt-16 border-t border-gray-200 pt-12">
-            <TransactionHistory transactions={transactions} />
-          </div>
-        )}
-
         {showReceipt && lastTransaction && (
           <PaymentReceipt
             transaction={lastTransaction}
@@ -841,7 +936,7 @@ export default function Home() {
 
       {/* Features Section */}
       <section className="bg-white py-12 sm:py-20 border-t">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="w-full px-4 sm:px-6">
           <div className="text-center mb-12">
             <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-gray-900 mb-4">
               কেন আমাদের বেছে নিবেন?
@@ -891,7 +986,7 @@ export default function Home() {
 
       {/* Footer */}
       <footer className="bg-gray-900 text-white py-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="w-full px-4 sm:px-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-8">
             <div>
               <div className="flex items-center gap-3 mb-4">

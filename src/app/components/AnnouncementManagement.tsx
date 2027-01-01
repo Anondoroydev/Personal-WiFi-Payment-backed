@@ -17,6 +17,8 @@ interface Announcement {
 
 export function AnnouncementManagement() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [showForm, setShowForm] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
@@ -32,11 +34,15 @@ export function AnnouncementManagement() {
   }, []);
 
   const loadAnnouncements = async () => {
+    setLoadError("");
     try {
       const data = await api.getAllAnnouncements();
-      setAnnouncements(data.announcements || []);
+      setAnnouncements(data.announcements);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "ঘোষণা লোড করা যায়নি");
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      setLoadError(`ঘোষণা লোড করা যায়নি: ${message}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -73,8 +79,10 @@ export function AnnouncementManagement() {
       setFormData({ title: "", message: "", type: "info" });
       setEditingId(null);
       await loadAnnouncements();
-    } catch (_error) {
-      toast.error("❌ ঘোষণা সংরক্ষণে সমস্যা হয়েছে");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      setLoadError(`ঘোষণা সংরক্ষণ করা যায়নি: ${message}`);
+      toast.error(`ঘোষণা সংরক্ষণ করা যায়নি: ${message}`);
     }
   };
 
@@ -93,8 +101,10 @@ export function AnnouncementManagement() {
         await loadAnnouncements();
         toast.success(currentStatus ? "🔇 ঘোষণা লুকানো হয়েছে" : "📢 ঘোষণা সক্রিয় করা হয়েছে");
       }
-    } catch (_error) {
-      toast.error("❌ ঘোষণা আপডেটে সমস্যা হয়েছে");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      setLoadError(`ঘোষণা আপডেট করা যায়নি: ${message}`);
+      toast.error(`ঘোষণা আপডেট করা যায়নি: ${message}`);
     }
   };
 
@@ -106,8 +116,10 @@ export function AnnouncementManagement() {
       notifyDataChanged('announcements');
       await loadAnnouncements();
       toast.success("🗑️ ঘোষণা মুছে ফেলা হয়েছে");
-    } catch (_error) {
-      toast.error("❌ ঘোষণা মুছে ফেলতে সমস্যা হয়েছে");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      setLoadError(`ঘোষণা মুছতে সমস্যা হয়েছে: ${message}`);
+      toast.error(`ঘোষণা মুছতে সমস্যা হয়েছে: ${message}`);
     }
   };
 
@@ -154,6 +166,8 @@ export function AnnouncementManagement() {
           <div className="w-10 h-10 bg-purple-100 rounded-lg flex items-center justify-center">
             <Megaphone className="w-6 h-6 text-purple-600" />
           </div>
+          {loading && <p className="mb-4 text-sm text-slate-500">ঘোষণা লোড হচ্ছে…</p>}
+          {loadError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loadError}</p>}
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
               ঘোষণা ব্যবস্থাপনা
@@ -260,7 +274,7 @@ export function AnnouncementManagement() {
 
       {/* Announcements List */}
       <div className="space-y-4">
-        {announcements.length === 0 ? (
+        {loading || loadError ? null : announcements.length === 0 ? (
           <div className="text-center py-12 text-gray-500">
             <Megaphone className="w-12 h-12 mx-auto mb-3 opacity-30" />
             <p>কোনো ঘোষণা নেই</p>

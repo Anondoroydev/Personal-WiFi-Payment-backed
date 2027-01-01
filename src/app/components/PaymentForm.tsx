@@ -66,7 +66,7 @@ export function PaymentForm({ package: pkg, onSubmit, onCancel, loading = false 
   };
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="w-full">
       <button type="button" onClick={onCancel} className="mb-5 flex items-center gap-2 font-medium text-slate-600 hover:text-slate-950">
         <ArrowLeft className="h-5 w-5" /> ফিরে যান
       </button>

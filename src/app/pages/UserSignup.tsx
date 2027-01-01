@@ -42,6 +42,7 @@ export default function UserSignup() {
     try {
       const data = await api.userSignup(name, phoneNumber, password);
       localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
       localStorage.removeItem('userToken');
       localStorage.removeItem('currentUser');
       localStorage.removeItem('adminPhone');
@@ -50,6 +51,7 @@ export default function UserSignup() {
       if (data.refreshToken) localStorage.setItem('refreshToken', data.refreshToken);
       localStorage.setItem('currentUser', JSON.stringify(data.user));
       window.dispatchEvent(new Event("storage"));
+      window.dispatchEvent(new Event("auth_changed"));
       navigate('/user/profile', { replace: true });
     } catch (error) {
       setError(error instanceof Error ? error.message : 'রেজিস্ট্রেশন করতে সমস্যা হয়েছে');
@@ -60,7 +62,7 @@ export default function UserSignup() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-pink-50 via-white to-purple-50 flex items-center justify-center p-4">
-      <div className="max-w-md w-full">
+      <div className="w-full max-w-md">
         <button
           onClick={() => navigate('/')}
           className="flex items-center gap-2 text-sm font-medium text-gray-600 hover:text-gray-900 mb-5 transition-colors"

@@ -53,12 +53,7 @@ export const router = createBrowserRouter([
       },
       {
         Component: AdminProtectedRoute,
-        children: [
-          {
-            path: "admin/dashboard",
-            lazy: () => import("./pages/AdminDashboard").then(({ default: Component }) => ({ Component })),
-          },
-        ],
+        path: "admin/*",
       },
     ],
   },

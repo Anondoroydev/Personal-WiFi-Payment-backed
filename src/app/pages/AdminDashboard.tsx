@@ -1,17 +1,15 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { Shield, LogOut, CheckCircle, XCircle, Clock, Phone, Hash, Calendar, RefreshCw, User, Wifi, Users, Trash2, Key, X, Copy } from 'lucide-react';
 import { api } from '../services/api';
 import type { AdminUser } from '../services/api';
 import { VoucherManagement } from '../components/VoucherManagement';
 import { AnnouncementManagement } from '../components/AnnouncementManagement';
 import { ApprovePaymentModal } from '../components/ApprovePaymentModal';
+import { VoucherCountdown } from '../components/VoucherCountdown';
 import { toast } from 'sonner';
 import { subscribeToRealtimeEvents, notifyDataChanged } from '../utils/events';
-import { formatBanglaDateTime } from '../utils/date';
-import { getValidityInfo } from '../utils/validity';
 import { copyToClipboard } from '../utils/clipboard';
-import { getUsageEstimate } from '../utils/usage';
 
 interface Transaction {
   id: string;
@@ -29,11 +27,20 @@ interface Transaction {
   wifiPassword?: string;
   approvedAt?: string;
   packageDuration?: number;
+  expiresAt?: string | null;
+  voucherCancelledAt?: string | null;
+  voucherConnected?: boolean;
+  macAddress?: string;
+  deviceName?: string;
+  onlineSeconds?: number;
+  dataUsedBytes?: number;
   [key: string]: unknown;
 }
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
+  const routeParams = useParams();
+  const section = routeParams.section ?? routeParams['*']?.split('/')[0];
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [passwordResetUser, setPasswordResetUser] = useState<AdminUser | null>(null);
@@ -45,9 +52,22 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(false);
   const [approving, setApproving] = useState(false);
   const [filter, setFilter] = useState<'all' | 'pending' | 'completed' | 'failed'>('all');
-  const [activeSection, setActiveSection] = useState<'payments' | 'vouchers' | 'users' | 'announcements' | 'wallet'>('payments');
+  const [activeSection, setActiveSection] = useState<'payments' | 'vouchers' | 'users' | 'announcements' | 'wallet'>(() => (
+    section === 'payments'
+    || section === 'vouchers'
+    || section === 'users'
+    || section === 'wallet'
+    || section === 'announcements'
+      ? section
+      : 'payments'
+  ));
   const [walletRequests, setWalletRequests] = useState<any[]>([]);
   const [walletTransactions, setWalletTransactions] = useState<any[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState('');
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [walletError, setWalletError] = useState('');
+  const [walletActionId, setWalletActionId] = useState<string | null>(null);
   const [, setValidityTick] = useState(0);
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [showApproveModal, setShowApproveModal] = useState(false);
@@ -68,36 +88,29 @@ export default function AdminDashboard() {
       return;
     }
 
-    loadTransactions();
-
     // Listen for real-time payments submitted from user side (same browser/device)
     const unsubscribePayments = subscribeToRealtimeEvents('payments', () => {
       loadTransactions(false);
     });
-    const unsubscribeWallet = subscribeToRealtimeEvents('wallet', () => {
-      if (activeSection === 'wallet') {
-        void Promise.all([
-          api.getAdminWalletRequests(),
-          api.getAdminWalletTransactions(),
-        ]).then(([requests, transactions]) => {
-          setWalletRequests(requests.items);
-          setWalletTransactions(transactions.items);
-        }).catch(() => undefined);
-      }
-    });
-    const unsubscribeUsers = subscribeToRealtimeEvents('users', () => {
-      if (activeSection === 'users') {
-        void loadUsers();
-      }
-    });
-
     // Silent polling for cross-device real-time sync (e.g. mobile admin vs laptop user)
     return () => {
       unsubscribePayments();
-      unsubscribeWallet();
-      unsubscribeUsers();
     };
   }, [navigate]);
+
+  useEffect(() => {
+    if (
+      section === 'payments'
+      || section === 'vouchers'
+      || section === 'users'
+      || section === 'wallet'
+      || section === 'announcements'
+    ) {
+      setActiveSection(section);
+    } else if (section === undefined) {
+      setActiveSection('payments');
+    }
+  }, [section]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setValidityTick((tick) => tick + 1), 1000);
@@ -105,11 +118,58 @@ export default function AdminDashboard() {
   }, []);
 
   const loadUsers = async () => {
+    setUsersLoading(true);
+    setUsersError('');
     try {
       const data = await api.getUsers();
       setUsers(data);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'User load failed');
+      const message = error instanceof Error ? error.message : 'অজানা সমস্যা';
+      setUsersError(`ইউজার তালিকা লোড করা যায়নি: ${message}`);
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
+  const loadWalletData = async () => {
+    setWalletLoading(true);
+    setWalletError('');
+    try {
+      const [requests, transactions] = await Promise.all([
+        api.getAdminWalletRequests(),
+        api.getAdminWalletTransactions(),
+      ]);
+      setWalletRequests(requests.items);
+      setWalletTransactions(transactions.items);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'অজানা সমস্যা';
+      setWalletError(`Wallet তথ্য লোড করা যায়নি: ${message}`);
+    } finally {
+      setWalletLoading(false);
+    }
+  };
+
+  const handleWalletAction = async (requestId: string, action: 'approve' | 'reject') => {
+    if (walletActionId) return;
+    setWalletActionId(requestId);
+    setWalletError('');
+    try {
+      if (action === 'approve') {
+        await api.approveWalletRequest(requestId);
+        toast.success('Wallet-এ টাকা যোগ করা হয়েছে।');
+      } else {
+        await api.rejectWalletRequest(requestId);
+        toast.success('Add-money request বাতিল করা হয়েছে।');
+      }
+      notifyDataChanged('payments');
+      notifyDataChanged('wallet');
+      notifyDataChanged('users');
+      await loadWalletData();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'অজানা সমস্যা';
+      setWalletError(`Request ${action === 'approve' ? 'অনুমোদন' : 'বাতিল'} করা যায়নি: ${message}`);
+    } finally {
+      setWalletActionId(null);
     }
   };
 
@@ -169,17 +229,10 @@ export default function AdminDashboard() {
     let unsubscribe: (() => void) | undefined;
 
     if (activeSection === 'users') {
-      loadUsers();
+      void loadUsers();
       unsubscribe = subscribeToRealtimeEvents('users', loadUsers);
     }
     if (activeSection === 'wallet') {
-      const loadWalletData = () => Promise.all([
-        api.getAdminWalletRequests(),
-        api.getAdminWalletTransactions(),
-      ]).then(([requests, transactions]) => {
-        setWalletRequests(requests.items);
-        setWalletTransactions(transactions.items);
-      }).catch((error) => toast.error(error instanceof Error ? error.message : 'Wallet load failed'));
       void loadWalletData();
       unsubscribe = subscribeToRealtimeEvents('wallet', () => {
         void loadWalletData();
@@ -248,11 +301,9 @@ export default function AdminDashboard() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('adminToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('adminPhone');
-    localStorage.removeItem('userToken');
-    localStorage.removeItem('currentUser');
+    void api.logout().catch(() => {
+      toast.error('সার্ভার থেকে logout নিশ্চিত করা যায়নি। আবার লগইন করলে সেশন যাচাই হবে।');
+    });
     navigate('/');
   };
 
@@ -289,7 +340,7 @@ export default function AdminDashboard() {
     <div className="min-h-screen bg-[#f4f7f8] text-slate-900">
       {/* Header */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+        <div className="w-full px-4 sm:px-6 py-4 sm:py-6">
           <div className="flex flex-row items-center justify-between gap-2 sm:gap-4 w-full">
             <div className="flex items-center gap-2 sm:gap-3">
               <div className="w-9 h-9 sm:w-12 sm:h-12 rounded-lg bg-emerald-700 flex items-center justify-center shrink-0">
@@ -306,7 +357,13 @@ export default function AdminDashboard() {
             </div>
             <div className="flex items-center gap-1 sm:gap-3 shrink-0">
               <button
-                onClick={() => loadTransactions(true)}
+                onClick={() => {
+                  if (activeSection === 'payments') void loadTransactions(true);
+                  else if (activeSection === 'users') void loadUsers();
+                  else if (activeSection === 'wallet') void loadWalletData();
+                  else if (activeSection === 'vouchers') notifyDataChanged('vouchers');
+                  else notifyDataChanged('announcements');
+                }}
                 className="flex items-center justify-center gap-1 sm:gap-2 rounded-md border border-slate-200 bg-white px-2 sm:px-4 py-1.5 sm:py-2 text-slate-700 transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-600 font-medium text-xs sm:text-sm"
                 title="ডাটা রিফ্রেশ করুন"
               >
@@ -326,7 +383,7 @@ export default function AdminDashboard() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+      <main className="w-full px-4 sm:px-6 py-5 sm:py-7">
         {/* Stats Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 mb-6">
           <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 shadow-sm">
@@ -391,7 +448,7 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 key={tab.id}
-                onClick={() => setActiveSection(tab.id)}
+                onClick={() => navigate(`/admin/${tab.id}`)}
                 className={`shrink-0 whitespace-nowrap rounded-md px-3 sm:px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
                   activeSection === tab.id
                     ? 'bg-slate-900 text-white'
@@ -410,6 +467,8 @@ export default function AdminDashboard() {
           <div className="space-y-6">
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <h2 className="text-lg font-bold text-slate-900">Add-money requests</h2>
+              {walletLoading && <p className="mt-3 text-sm text-slate-500">Wallet তথ্য লোড হচ্ছে…</p>}
+              {walletError && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{walletError}</p>}
               <div className="mt-4 space-y-3">
                 {walletRequests.map((request) => (
                   <div key={request.id} className="flex flex-col gap-3 rounded-lg border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -420,13 +479,13 @@ export default function AdminDashboard() {
                     </div>
                     {request.status === 'PENDING' && (
                       <div className="flex gap-2">
-                        <button type="button" onClick={async () => { await api.approveWalletRequest(request.id); toast.success('Wallet approved'); notifyDataChanged('payments'); notifyDataChanged('wallet'); notifyDataChanged('users'); setActiveSection('wallet'); }} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Approve</button>
-                        <button type="button" onClick={async () => { await api.rejectWalletRequest(request.id); toast.success('Wallet request rejected'); notifyDataChanged('wallet'); setActiveSection('wallet'); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Reject</button>
+                        <button type="button" disabled={walletActionId !== null} onClick={() => void handleWalletAction(request.id, 'approve')} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">{walletActionId === request.id ? 'প্রক্রিয়াধীন…' : 'Approve'}</button>
+                        <button type="button" disabled={walletActionId !== null} onClick={() => void handleWalletAction(request.id, 'reject')} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Reject</button>
                       </div>
                     )}
                   </div>
                 ))}
-                {walletRequests.length === 0 && <p className="text-sm text-slate-500">কোনো wallet request নেই</p>}
+                {!walletLoading && !walletError && walletRequests.length === 0 && <p className="text-sm text-slate-500">কোনো wallet request নেই</p>}
               </div>
             </section>
             <section className="rounded-xl border border-slate-200 bg-white p-5">
@@ -438,7 +497,7 @@ export default function AdminDashboard() {
                     <div className="text-right"><p className={item.type === 'CREDIT' ? 'font-bold text-emerald-700' : 'font-bold text-red-700'}>{item.type === 'CREDIT' ? '+' : '-'}৳{item.amount}</p><p className="text-xs text-slate-500">Balance: ৳{item.balanceAfter}</p></div>
                   </div>
                 ))}
-                {walletTransactions.length === 0 && <p className="text-sm text-slate-500">কোনো transaction নেই</p>}
+                {!walletLoading && !walletError && walletTransactions.length === 0 && <p className="text-sm text-slate-500">কোনো transaction নেই</p>}
               </div>
             </section>
           </div>
@@ -449,6 +508,8 @@ export default function AdminDashboard() {
             <h2 className="mb-4 flex items-center gap-2 text-base font-semibold text-slate-900 sm:text-lg">
               <Users className="h-5 w-5 text-slate-600" /> User Management
             </h2>
+            {usersLoading && <p className="mb-3 text-sm text-slate-500">ইউজার তালিকা লোড হচ্ছে…</p>}
+            {usersError && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{usersError}</p>}
             <div className="space-y-3">
               {users.map((user) => (
                 <div key={user.id} className="flex flex-col gap-3 rounded-md border border-slate-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -492,7 +553,7 @@ export default function AdminDashboard() {
                   </div>
                 </div>
               ))}
-              {users.length === 0 && <p className="text-sm text-slate-500">No users found</p>}
+              {!usersLoading && !usersError && users.length === 0 && <p className="text-sm text-slate-500">কোনো ইউজার পাওয়া যায়নি।</p>}
             </div>
           </div>
         )}
@@ -672,34 +733,26 @@ export default function AdminDashboard() {
                           </div>
                         </div>
                       </div>
-                      {transaction.approvedAt && (
-                        <div className="mt-2 flex items-center gap-2 text-xs text-green-700 bg-green-100 rounded-lg px-3 py-1.5 border border-green-200">
-                          <Clock className="w-3.5 h-3.5" />
-                          <span className="font-semibold">কানেক্ট শুরু: {formatBanglaDateTime(transaction.approvedAt, '—')}</span>
-                        </div>
+                      {transaction.macAddress && (
+                        <p className="mt-2 font-mono text-xs font-semibold text-slate-700">
+                          Device MAC: {transaction.macAddress}
+                        </p>
                       )}
-                      {(() => {
-                        const validity = getValidityInfo(transaction.approvedAt, transaction.packageName, transaction.packageDuration);
-                        return (
-                          <div className={`mt-2 rounded-lg px-3 py-2 text-xs ${validity.expired ? 'bg-red-100 text-red-700' : validity.warning ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                            <span className="font-bold">{validity.expired ? 'Expired' : validity.label}</span>
-                            <span className="ml-2">মেয়াদ শেষ: {validity.exactLabel}</span>
-                          </div>
-                        );
-                      })()}
-                      {(() => {
-                        const usage = getUsageEstimate(transaction.approvedAt, transaction.packageDuration);
-                        return (
-                          <div className="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
-                            {usage ? (
-                              <>
-                                <div>Online সময় (আনুমানিক): {usage.elapsedLabel}</div>
-                                <div>ডাটা ব্যবহার: ≈{usage.approximateGigabytes} GB (আনুমানিক)</div>
-                              </>
-                            ) : 'Connect করলে আনুমানিক online সময় ও data এখানে দেখাবে'}
-                          </div>
-                        );
-                      })()}
+                      {transaction.deviceName && (
+                        <p className="mt-1 text-xs font-semibold text-slate-700">
+                          Device: {transaction.deviceName}
+                        </p>
+                      )}
+                      <VoucherCountdown
+                        packageName={transaction.packageName}
+                        expiresAt={transaction.expiresAt}
+                        showCountdown
+                        connected={transaction.voucherConnected}
+                        cancelled={!!transaction.voucherCancelledAt}
+                        onlineSeconds={transaction.onlineSeconds}
+                        dataUsedBytes={transaction.dataUsedBytes}
+                        className="mt-3 max-w-xs"
+                      />
                     </div>
                   )}
 

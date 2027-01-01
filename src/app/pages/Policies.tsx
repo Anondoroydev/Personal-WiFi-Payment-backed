@@ -22,7 +22,7 @@ export default function Policies() {
   };
 
   return (
-    <main className="mx-auto min-h-[70vh] max-w-3xl px-4 py-12">
+    <main className="w-full min-h-[70vh] px-4 py-12">
       <Link to="/" className="text-sm font-semibold text-pink-600">← হোমে ফিরে যান</Link>
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <h1 className="text-2xl font-black text-slate-900">{content.title}</h1>

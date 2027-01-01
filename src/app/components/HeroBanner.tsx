@@ -81,7 +81,7 @@ export function HeroBanner({ onGetStarted }: HeroBannerProps) {
         </div>
 
         {/* Feature Cards Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6 md:mb-8 max-w-md md:max-w-4xl mx-auto">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6 md:mb-8 w-full">
           <div className="bg-gradient-to-br from-yellow-500/20 to-orange-500/20 backdrop-blur-md border border-yellow-400/30 rounded-2xl p-4 md:p-5 text-center">
             <Zap className="w-8 h-8 md:w-10 md:h-10 text-yellow-300 mx-auto mb-2" />
             <div className="text-2xl md:text-3xl font-black text-white">২০ Mbps</div>
@@ -108,7 +108,7 @@ export function HeroBanner({ onGetStarted }: HeroBannerProps) {
         </div>
 
         {/* Benefits List */}
-        <div className="space-y-3 mb-8 md:mb-10 max-w-md md:max-w-2xl mx-auto">
+        <div className="space-y-3 mb-8 md:mb-10 w-full">
           <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-xl p-3 md:p-4 flex items-start gap-3">
             <CheckCircle2 className="w-6 h-6 md:w-7 md:h-7 text-green-400 flex-shrink-0 mt-0.5" />
             <p className="text-sm md:text-base text-white font-medium">৪টি সাশ্রয়ী প্যাকেজ - দৈনিক থেকে মাসিক</p>
@@ -124,7 +124,7 @@ export function HeroBanner({ onGetStarted }: HeroBannerProps) {
         </div>
 
         {/* CTA Buttons */}
-        <div className="space-y-3 md:space-y-4 max-w-md mx-auto">
+        <div className="space-y-3 md:space-y-4 w-full">
           <button
             onClick={onGetStarted}
             className="group w-full bg-gradient-to-r from-yellow-400 via-orange-400 to-orange-500 hover:from-yellow-500 hover:to-orange-600 text-purple-900 px-6 py-4 md:py-5 rounded-2xl font-black text-lg md:text-xl shadow-2xl shadow-orange-500/50 active:scale-95 transition-all duration-300 flex items-center justify-center gap-3"
@@ -143,7 +143,7 @@ export function HeroBanner({ onGetStarted }: HeroBannerProps) {
         </div>
 
         {/* Stats Bar */}
-        <div className="mt-10 md:mt-12 pt-8 border-t border-white/20 max-w-md md:max-w-2xl mx-auto">
+        <div className="mt-10 md:mt-12 pt-8 border-t border-white/20 w-full">
           <div className="grid grid-cols-3 gap-4 md:gap-6">
             <div className="text-center">
               <div className="flex items-center justify-center mb-2">

@@ -14,7 +14,7 @@ export default function Contact() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 py-8 sm:py-12 px-4">
-      <div className="max-w-6xl mx-auto">
+      <div className="w-full">
         {/* Back to Home Button */}
         <button
           onClick={() => navigate('/')}

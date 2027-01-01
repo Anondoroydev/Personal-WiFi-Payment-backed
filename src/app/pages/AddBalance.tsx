@@ -70,7 +70,7 @@ export default function AddBalance() {
   };
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+    <main className="w-full px-4 py-6 sm:px-6">
       <button type="button" onClick={() => navigate(-1)} className="mb-5 flex items-center gap-2 font-medium text-slate-600 hover:text-slate-950">
         <ArrowLeft className="h-5 w-5" /> ফিরে যান
       </button>

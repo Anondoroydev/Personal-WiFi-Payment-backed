@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import { formatBanglaDateTime } from "../utils/date";
 import { subscribeToRealtimeEvents, notifyDataChanged } from "../utils/events";
 import { copyToClipboard } from "../utils/clipboard";
+import { VoucherCountdown } from "./VoucherCountdown";
 
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -45,16 +46,65 @@ function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   });
 }
 
+function getPackageLabel(pkg: ApiPackage) {
+  if (pkg.type === "TV") return "TV Pack • 30 দিন";
+  if (pkg.duration === 1) return "Daily Pack • ১২ ঘন্টা";
+  if (pkg.duration === 7) return "Weekly Pack • ৭ দিন";
+  if (pkg.duration === 30) return "Monthly Pack • ৩০ দিন";
+  return pkg.name;
+}
+
+function isActiveVoucher(voucher: Voucher) {
+  return voucher.status === "USED" &&
+    !!voucher.assignedUserId &&
+    !voucher.cancelledAt &&
+    (!voucher.expiresAt || Date.parse(voucher.expiresAt) > Date.now());
+}
+
+function isConnectedVoucher(voucher: Voucher) {
+  return isActiveVoucher(voucher) &&
+    !!voucher.activeSessionId &&
+    !!voucher.lastSeenAt &&
+    Date.now() - Date.parse(voucher.lastSeenAt) <= 90_000;
+}
+
+function normalizeVoucherBatch(input: string) {
+  const rows: string[] = [];
+
+  for (const [index, rawLine] of input.replace(/^\uFEFF/, "").split(/\r?\n/).entries()) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const columns = line
+      .split(/[,\t;]+|\s+/)
+      .map((column) => column.trim().replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    const first = columns[0]?.toLowerCase();
+    const second = columns[1]?.toLowerCase();
+    if ((first === "username" || first === "user") && (second === "password" || second === "pass")) continue;
+    if (columns.length < 2) {
+      throw new Error(`লাইন ${index + 1}: username ও password আলাদা করে দিন।`);
+    }
+    rows.push(`${columns[0]},${columns[1]}`);
+  }
+
+  if (rows.length === 0) {
+    throw new Error("কমপক্ষে একটি username ও password দিন।");
+  }
+
+  return `username,password\n${rows.join("\n")}`;
+}
+
 export function VoucherManagement() {
   const [packages, setPackages] = useState<ApiPackage[]>([]);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [filter, setFilter] = useState<"AVAILABLE" | "USED">("AVAILABLE");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [packageId, setPackageId] = useState("");
   const [csv, setCsv] = useState("");
-  const [stats, setStats] = useState({ available: 0, used: 0 });
+  const [stats, setStats] = useState({ available: 0, used: 0, cancelled: 0 });
   const [currentPage, setCurrentPage] = useState(1);
   const [extractingPdf, setExtractingPdf] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -74,28 +124,31 @@ export function VoucherManagement() {
     return () => {
       unsubscribe();
     };
-  }, [filter]);
+  }, []);
 
   const loadData = async (silent: boolean = false) => {
+    setLoadError("");
     try {
       if (!silent) setLoading(true);
       const [pkgList, voucherList, voucherStats] = await Promise.all([
         api.getPackages(),
-        api.getVouchers(filter),
+        api.getVouchers(),
         api.getVoucherStats(),
       ]);
       setPackages(pkgList);
       setVouchers(voucherList);
-      setStats(voucherStats);
+      setStats({
+        ...voucherStats,
+        cancelled: voucherList.filter((voucher) => voucher.status === "CANCELLED").length,
+      });
       // Do not auto-select a package — require explicit user selection in the UI
       // This prevents accidental uploads to the first package. Keep packageId as "" by default.
       if (!silent) {
         setCurrentPage(1);
       }
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Voucher load failed",
-      );
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      setLoadError(`ভাউচার তথ্য লোড করা যায়নি: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -103,30 +156,39 @@ export function VoucherManagement() {
 
   const handleSingleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username || !password || !packageId) return;
+    if (!username.trim() || !password.trim() || !packageId) {
+      toast.error("Package, username ও password নির্বাচন/লিখুন।");
+      return;
+    }
     try {
-      await api.uploadVoucher({ username, password, packageId });
-      toast.success("Voucher added");
+      await api.uploadVoucher({ username: username.trim(), password: password.trim(), packageId });
+      toast.success("ভাউচার যোগ হয়েছে।");
       setUsername("");
       setPassword("");
       notifyDataChanged('vouchers');
       await loadData(true);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Add failed");
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      toast.error(`ভাউচার যোগ করা যায়নি: ${message}`);
     }
   };
 
   const handleBulkUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!csv.trim() || !packageId) return;
+    if (!csv.trim() || !packageId) {
+      toast.error("Package নির্বাচন করে username ও password-এর তালিকা দিন।");
+      return;
+    }
     try {
-      const result = await api.bulkUploadVouchers(packageId, csv);
-      toast.success(`${result.created} vouchers uploaded`);
+      const normalizedCsv = normalizeVoucherBatch(csv);
+      const result = await api.bulkUploadVouchers(packageId, normalizedCsv);
+      toast.success(`${result.created}টি ভাউচার যোগ হয়েছে।`);
       setCsv("");
       notifyDataChanged('vouchers');
       await loadData(true);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Upload failed");
+      const message = error instanceof Error ? error.message : "অজানা সমস্যা";
+      toast.error(`ভাউচার আপলোড করা যায়নি: ${message}`);
     }
   };
 
@@ -260,6 +322,19 @@ export function VoucherManagement() {
     }
   };
 
+  const handleCancelActiveVoucher = async (voucher: Voucher) => {
+    if (!confirm(`আপনি কি ${voucher.username}-এর ${voucher.package?.name ?? ''} প্যাকেজ বাতিল করতে চান? User এরপর নতুন package নিতে পারবেন।`)) return;
+    try {
+      await api.cancelVoucher(voucher.id);
+      toast.success('সক্রিয় ভাউচার বাতিল হয়েছে; User এখন নতুন package নিতে পারবেন।');
+      notifyDataChanged('vouchers');
+      notifyDataChanged('payments');
+      await loadData(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'ভাউচার বাতিল করা যায়নি।');
+    }
+  };
+
   const handleDeleteAll = async () => {
     if (!confirm("Are you sure you want to delete ALL vouchers? This action cannot be undone.")) return;
     try {
@@ -276,6 +351,7 @@ export function VoucherManagement() {
   };
 
   const filteredVouchers = vouchers.filter((v) => {
+    if (filter === "AVAILABLE" ? v.status !== "AVAILABLE" : !["USED", "CANCELLED"].includes(v.status)) return false;
     if (selectedPackageFilter !== "ALL" && v.packageId !== selectedPackageFilter) {
       return false;
     }
@@ -289,6 +365,7 @@ export function VoucherManagement() {
     }
     return true;
   });
+  const activeVouchers = vouchers.filter(isActiveVoucher);
 
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
@@ -304,19 +381,70 @@ export function VoucherManagement() {
             Voucher Management
           </h2>
           <p className="text-sm text-gray-500 font-medium mt-0.5">
-            {loading ? 'Loading voucher statistics...' : <>Available Vouchers: <span className="font-bold text-emerald-600">{stats.available}</span> | Used: <span className="font-bold text-gray-600">{stats.used}</span></>}
+            {loading ? 'ভাউচার তথ্য লোড হচ্ছে…' : <>Available: <span className="font-bold text-emerald-600">{stats.available}</span> | Used: <span className="font-bold text-gray-600">{stats.used}</span> | Cancelled: <span className="font-bold text-red-600">{stats.cancelled}</span></>}
           </p>
         </div>
+        {loadError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loadError}</p>}
       </div>
+      {!loading && !loadError && packages.length > 0 && (
+        <div className="mb-6 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {packages.map((pkg) => (
+            <div key={pkg.id} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="font-bold text-slate-800">{getPackageLabel(pkg)}</p>
+              <p className="mt-1 text-xs text-slate-600">
+                Available: {vouchers.filter((voucher) => voucher.packageId === pkg.id && voucher.status === "AVAILABLE").length}
+                {" · "}
+                Used: {vouchers.filter((voucher) => voucher.packageId === pkg.id && voucher.status === "USED").length}
+                {" · "}
+                Cancelled: {vouchers.filter((voucher) => voucher.packageId === pkg.id && voucher.status === "CANCELLED").length}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+      {!loading && !loadError && activeVouchers.length > 0 && (
+        <section className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
+          <h3 className="mb-3 flex items-center gap-2 font-bold text-emerald-950">
+            <Wifi className="h-5 w-5" /> বর্তমানে বৈধ voucher — {activeVouchers.length}
+          </h3>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {activeVouchers.map((voucher) => (
+              <article key={voucher.id} className="rounded-xl border border-emerald-200 bg-white p-3">
+                <p className="font-bold text-slate-900">{voucher.assignedUser?.name ?? voucher.username}</p>
+                <p className="text-xs text-slate-600">{voucher.package?.name} · {voucher.assignedUser?.phone ?? 'User info নেই'}</p>
+                {voucher.macAddress && <p className="mt-1 break-all font-mono text-xs font-semibold text-slate-700">Device MAC: {voucher.macAddress}</p>}
+                {voucher.deviceName && <p className="mt-1 text-xs font-semibold text-slate-700">Device: {voucher.deviceName}</p>}
+                <VoucherCountdown
+                  packageName={voucher.package?.name ?? 'Package'}
+                  expiresAt={voucher.expiresAt}
+                  showCountdown={!!voucher.expiresAt}
+                  connected={isConnectedVoucher(voucher)}
+                  onlineSeconds={voucher.onlineSeconds}
+                  dataUsedBytes={voucher.dataUsedBytes}
+                  className="mt-3"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCancelActiveVoucher(voucher)}
+                  className="mt-3 w-full rounded-lg bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900 hover:bg-amber-200"
+                >
+                  ভাউচার বাতিল করুন — নতুন package অনুমতি দিন
+                </button>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4 2xl:gap-6 mb-8">
         <form onSubmit={handleSingleAdd} className="space-y-3 border border-purple-100 bg-purple-50/30 rounded-md p-4">
           <h3 className="font-semibold text-purple-900 flex items-center gap-2">
-            <Plus className="w-4 h-4 text-purple-600" /> Single Voucher Add
+          <Plus className="w-4 h-4 text-purple-600" /> Single Voucher Add
           </h3>
           <div>
             <label className="block text-xs font-semibold text-gray-600 mb-1">প্যাকেজ নির্বাচন করুন *</label>
             <select
+              required
               value={packageId}
               onChange={(e) => setPackageId(e.target.value)}
               className="w-full border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-900 font-medium focus:ring-2 focus:ring-purple-500"
@@ -324,18 +452,20 @@ export function VoucherManagement() {
               <option value="">-- প্যাকেজ নির্বাচন করুন --</option>
               {packages.map((p) => (
                 <option key={p.id} value={p.id}>
-                  📦 {p.name} - ৳{p.price} ({p.duration})
+                  📦 {getPackageLabel(p)} - ৳{p.price}
                 </option>
               ))}
             </select>
           </div>
           <input
+            required
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             placeholder="Username"
             className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono bg-white text-gray-900"
           />
           <input
+            required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Password"
@@ -352,7 +482,7 @@ export function VoucherManagement() {
         <form onSubmit={handleBulkUpload} className="space-y-3 border border-indigo-100 bg-indigo-50/30 rounded-md p-4">
           <div className="flex flex-col gap-2 mb-1 sm:flex-row sm:items-center sm:justify-between">
             <h3 className="min-w-0 font-bold text-indigo-900 flex items-center gap-2">
-              <Upload className="w-4 h-4 text-indigo-600" /> Bulk CSV / PDF Upload
+              <Upload className="w-4 h-4 text-indigo-600" /> Bulk Paste / CSV / PDF Upload
             </h3>
             <div className="relative">
               <input
@@ -379,6 +509,7 @@ export function VoucherManagement() {
           <div>
             <label className="block text-xs font-semibold text-gray-600 mb-1">প্যাকেজ নির্বাচন করুন (Voucher Specific Package) *</label>
             <select
+              required
               value={packageId}
               onChange={(e) => setPackageId(e.target.value)}
               className="w-full border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-900 font-medium focus:ring-2 focus:ring-indigo-500"
@@ -386,15 +517,16 @@ export function VoucherManagement() {
               <option value="">-- প্যাকেজ নির্বাচন করুন (Voucher Specific Package) --</option>
               {packages.map((p) => (
                 <option key={p.id} value={p.id}>
-                  📦 {p.name} - ৳{p.price} ({p.duration})
+                  📦 {getPackageLabel(p)} - ৳{p.price}
                 </option>
               ))}
             </select>
           </div>
           <textarea
+            required
             value={csv}
             onChange={(e) => setCsv(e.target.value)}
-            placeholder="username,password&#10;10001,abc123&#10;10002,xyz456"
+            placeholder="Mikhmon থেকে paste করুন: username password প্রতি লাইনে&#10;অথবা CSV: username,password&#10;10001,abc123&#10;10002,xyz456"
             rows={4}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono text-xs bg-white text-gray-900"
           />
@@ -460,10 +592,11 @@ export function VoucherManagement() {
             >
               <option value="ALL">All Packages ({vouchers.length})</option>
               {packages.map((pkg) => {
-                const count = vouchers.filter((v) => v.packageId === pkg.id).length;
+                const available = vouchers.filter((v) => v.packageId === pkg.id && v.status === "AVAILABLE").length;
+                const used = vouchers.filter((v) => v.packageId === pkg.id && v.status === "USED").length;
                 return (
                   <option key={pkg.id} value={pkg.id}>
-                    {pkg.name} ({count})
+                    {getPackageLabel(pkg)} (Available: {available}, Used: {used})
                   </option>
                 );
               })}
@@ -513,15 +646,26 @@ export function VoucherManagement() {
                   </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handleDelete(v.id)}
-                className="shrink-0 rounded-lg p-2 text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
-                title="Delete voucher"
-                aria-label={`Delete voucher ${v.username}`}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
+              {isActiveVoucher(v) ? (
+                <button
+                  type="button"
+                  onClick={() => handleCancelActiveVoucher(v)}
+                  className="shrink-0 rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-200"
+                  aria-label={`Cancel active voucher ${v.username}`}
+                >
+                  Cancel active
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleDelete(v.id)}
+                  className="shrink-0 rounded-lg p-2 text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
+                  title="Delete voucher"
+                  aria-label={`Delete voucher ${v.username}`}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
               <span className="max-w-full break-words rounded-md border border-purple-200 bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-900">
@@ -532,7 +676,7 @@ export function VoucherManagement() {
                   ? "border-green-200 bg-green-100 text-green-800"
                   : "border-gray-300 bg-gray-100 text-gray-700"
               }`}>
-                {v.status}
+                {v.status === "CANCELLED" ? "CANCELLED" : v.status}
               </span>
             </div>
             {v.assignedUser && (
@@ -546,6 +690,22 @@ export function VoucherManagement() {
                   </p>
                 )}
               </div>
+            )}
+            {v.assignedUser && (
+              <>
+                {v.macAddress && <p className="mt-2 text-xs font-mono text-slate-700">Device MAC: {v.macAddress}</p>}
+                {v.deviceName && <p className="mt-1 text-xs font-semibold text-slate-700">Device: {v.deviceName}</p>}
+                <VoucherCountdown
+                  packageName={v.package?.name ?? "Package"}
+                  expiresAt={v.expiresAt}
+                  showCountdown={!!v.expiresAt}
+                  connected={isConnectedVoucher(v)}
+                  cancelled={v.status === "CANCELLED"}
+                  onlineSeconds={v.onlineSeconds}
+                  dataUsedBytes={v.dataUsedBytes}
+                  className="mt-3"
+                />
+              </>
             )}
           </article>
         ))}
@@ -615,27 +775,49 @@ export function VoucherManagement() {
                           {formatBanglaDateTime(v.usedAt, '—')}
                         </span>
                       )}
+                      {v.macAddress && <span className="font-mono text-slate-700">MAC: {v.macAddress}</span>}
+                      {v.deviceName && <span className="text-slate-700">Device: {v.deviceName}</span>}
+                      <VoucherCountdown
+                        packageName={v.package?.name ?? "Package"}
+                        expiresAt={v.expiresAt}
+                        showCountdown={!!v.expiresAt}
+                        connected={isConnectedVoucher(v)}
+                        cancelled={v.status === "CANCELLED"}
+                        onlineSeconds={v.onlineSeconds}
+                        dataUsedBytes={v.dataUsedBytes}
+                        className="mt-2 min-w-[220px]"
+                      />
                     </div>
                   ) : (
                     <span className="text-gray-400 italic">-</span>
                   )}
                 </td>
                 <td className="py-3 px-3 text-center">
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(v.id)}
-                    className="text-red-500 hover:text-red-700 hover:bg-red-50 p-1.5 rounded-lg transition-colors"
-                    title="Delete voucher"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {isActiveVoucher(v) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelActiveVoucher(v)}
+                      className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-200"
+                    >
+                      Cancel active
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(v.id)}
+                      className="text-red-500 hover:text-red-700 hover:bg-red-50 p-1.5 rounded-lg transition-colors"
+                      title="Delete voucher"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {filteredVouchers.length === 0 && (
+      {!loading && !loadError && filteredVouchers.length === 0 && (
         <div className="rounded-md border border-dashed border-gray-200 py-10 text-center text-gray-500">
           <p className="font-semibold text-base">কোনো {filter === "AVAILABLE" ? "available" : "used"} ভাউচার পাওয়া যায়নি</p>
           <p className="text-xs text-gray-400 mt-1">Status, search বা package filter পরিবর্তন করে দেখতে পারেন</p>

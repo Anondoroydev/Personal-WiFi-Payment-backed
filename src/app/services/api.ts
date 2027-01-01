@@ -185,8 +185,10 @@ export interface User {
     username: string;
     password: string;
     packageId: string;
-    status: "AVAILABLE" | "USED";
+    status: "AVAILABLE" | "USED" | "CANCELLED";
     usedAt?: string | null;
+    expiresAt?: string | null;
+    cancelledAt?: string | null;
     createdAt: string;
     package?: { id: string; name: string; type: string };
   }>;
@@ -205,14 +207,26 @@ export interface Package {
   createdAt: string;
 }
 
+let packagesCache: { items: Package[]; expiresAt: number } | null = null;
+let packagesRequest: Promise<Package[]> | null = null;
+
 export interface Voucher {
   id: string;
   username: string;
   password: string;
   packageId: string;
-  status: "AVAILABLE" | "USED";
+  status: "AVAILABLE" | "USED" | "CANCELLED";
   assignedUserId?: string | null;
+  assignedAt?: string | null;
   usedAt?: string | null;
+  expiresAt?: string | null;
+  cancelledAt?: string | null;
+  macAddress?: string | null;
+  deviceName?: string | null;
+  activeSessionId?: string | null;
+  lastSeenAt?: string | null;
+  onlineSeconds?: number;
+  dataUsedBytes?: number;
   createdAt: string;
   package?: { id: string; name: string; type: string };
   assignedUser?: { id: string; name: string; phone: string } | null;
@@ -236,6 +250,14 @@ export interface Payment {
     username: string;
     password: string;
     usedAt?: string | null;
+    macAddress?: string | null;
+    deviceName?: string | null;
+    expiresAt?: string | null;
+    cancelledAt?: string | null;
+    activeSessionId?: string | null;
+    lastSeenAt?: string | null;
+    onlineSeconds?: number;
+    dataUsedBytes?: number;
   } | null;
 }
 
@@ -264,7 +286,8 @@ export function toFrontendPayment(payment: Payment) {
     packageDuration: payment.package?.duration,
     amount: payment.amount,
     name: payment.user?.name || fallbackName,
-    macAddress: "",
+    macAddress: payment.voucher?.macAddress ?? "",
+    deviceName: payment.voucher?.deviceName ?? "",
     phoneNumber: payment.user?.phone || fallbackPhone,
     transactionId: payment.transactionId,
     paymentMethod: payment.paymentMethod,
@@ -280,7 +303,31 @@ export function toFrontendPayment(payment: Payment) {
     voucherId: payment.voucher?.id,
     wifiPassword: payment.voucher?.password,
     approvedAt: payment.voucher?.usedAt ?? undefined,
+    expiresAt: payment.voucher?.expiresAt ?? undefined,
+    voucherCancelledAt: payment.voucher?.cancelledAt ?? undefined,
+    voucherConnected: !!payment.voucher?.activeSessionId &&
+      !!payment.voucher.lastSeenAt &&
+      Date.now() - Date.parse(payment.voucher.lastSeenAt) <= 90_000,
+    onlineSeconds: payment.voucher?.onlineSeconds ?? 0,
+    dataUsedBytes: payment.voucher?.dataUsedBytes ?? 0,
   };
+}
+
+export interface MyVoucherSession {
+  hasValidVoucher: boolean;
+  voucherId?: string;
+  username?: string;
+  password?: string;
+  deviceName?: string | null;
+  macAddress?: string | null;
+  packageId?: string;
+  packageName?: string;
+  packageDuration?: number;
+  expiresAt?: string | null;
+  connected?: boolean;
+  connectedOnThisDevice?: boolean;
+  onlineSeconds?: number;
+  dataUsedBytes?: number;
 }
 
 export const api = {
@@ -340,9 +387,29 @@ export const api = {
     };
   },
 
+  async getCurrentAccount(token: string) {
+    const data = await request<{ user: User }>(
+      "/auth/me",
+      { headers: { Authorization: `Bearer ${token}` } },
+      "none",
+    );
+    return data.user;
+  },
+
   async logout() {
-    await request("/auth/logout", { method: "POST" }, "none");
-    localStorage.removeItem("refreshToken");
+    const logoutRequest = request("/auth/logout", { method: "POST" }, "none");
+    for (const key of [
+      "adminToken",
+      "adminUser",
+      "adminPhone",
+      "userToken",
+      "currentUser",
+      "refreshToken",
+    ]) {
+      localStorage.removeItem(key);
+    }
+    window.dispatchEvent(new Event("auth_changed"));
+    await logoutRequest;
     return { success: true as const };
   },
 
@@ -366,8 +433,22 @@ export const api = {
     return { success: true as const, user: data.user, token: data.token };
   },
 
-  async getPackages() {
-    return request<Package[]>("/packages", {}, "none");
+  async getPackages(forceRefresh = false) {
+    if (!forceRefresh && packagesCache && packagesCache.expiresAt > Date.now()) {
+      return packagesCache.items;
+    }
+    if (packagesRequest) return packagesRequest;
+
+    const pending = request<Package[]>("/packages", {}, "none")
+      .then((items) => {
+        packagesCache = { items, expiresAt: Date.now() + 60_000 };
+        return items;
+      })
+      .finally(() => {
+        if (packagesRequest === pending) packagesRequest = null;
+      });
+    packagesRequest = pending;
+    return pending;
   },
 
   async getWalletBalance() {
@@ -396,10 +477,10 @@ export const api = {
     return request<any[]>("/wallet/transactions");
   },
 
-  async purchasePackage(packageId: string) {
+  async purchasePackage(packageId: string, purchaseKey: string) {
     return request<{ payment: Payment; balance: number }>("/payments/purchase", {
       method: "POST",
-      body: JSON.stringify({ packageId }),
+      body: JSON.stringify({ packageId, purchaseKey }),
     });
   },
 
@@ -455,10 +536,33 @@ export const api = {
   },
 
   async activateVoucher(voucherId: string) {
-    return request<{ id: string; usedAt: string | null }>("/vouchers/activate", {
+    return request<{ id: string; usedAt: string | null; expiresAt: string | null }>("/vouchers/activate", {
       method: "POST",
       body: JSON.stringify({ voucherId }),
     });
+  },
+
+  async confirmVoucherConnection(voucherId: string, macAddress: string, deviceName?: string) {
+    return request<{
+      id: string;
+      expiresAt: string;
+      macAddress: string;
+      onlineSeconds: number;
+      dataUsedBytes: number;
+    }>("/vouchers/connected", {
+      method: "POST",
+      body: JSON.stringify({ voucherId, macAddress, deviceName }),
+    });
+  },
+
+  async getMyVoucherSession(macAddress?: string, deviceName?: string, heartbeat = false) {
+    const params = new URLSearchParams();
+    if (macAddress) params.set("macAddress", macAddress);
+    if (deviceName) params.set("deviceName", deviceName);
+    if (heartbeat) params.set("heartbeat", "true");
+    const queryString = params.toString();
+    const query = queryString ? `?${queryString}` : "";
+    return request<MyVoucherSession>(`/vouchers/my-session${query}`);
   },
 
   async getPayments(options?: { page?: number; pageSize?: number; status?: string; search?: string }) {
@@ -516,7 +620,7 @@ export const api = {
     return { success: true as const, payment: toFrontendPayment(payment) };
   },
 
-  async getVouchers(status?: "AVAILABLE" | "USED", packageId?: string) {
+  async getVouchers(status?: "AVAILABLE" | "USED" | "CANCELLED", packageId?: string) {
     const params = new URLSearchParams();
     if (status) params.set("status", status);
     if (packageId) params.set("packageId", packageId);
@@ -551,6 +655,14 @@ export const api = {
     return request<{ deleted: boolean }>(
       `/vouchers/${id}`,
       { method: "DELETE" },
+      "admin",
+    );
+  },
+
+  async cancelVoucher(id: string) {
+    return request<Voucher>(
+      `/vouchers/${id}/cancel`,
+      { method: "PATCH" },
       "admin",
     );
   },
